@@ -1,0 +1,286 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#0b1719" />
+    <meta name="description" content="Play contract bridge against BEN-powered neural bots running privately in your browser with WebAssembly." />
+    <title>Bridge Room — Play Against WASM Bots</title>
+    <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg" />
+    <link rel="stylesheet" href="./styles.css" />
+    <script type="module" src="./app.js"></script>
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="topbar">
+        <div class="brand" aria-label="Bridge Room">
+          <div class="brand-mark" aria-hidden="true">
+            <span>B</span>
+            <small>♠</small>
+          </div>
+          <div>
+            <h1>Bridge Room</h1>
+            <p>Private practice table</p>
+          </div>
+        </div>
+
+        <div class="phase-track" aria-label="Game progress">
+          <div class="phase-step is-active" data-phase-step="bidding"><span>01</span>Auction</div>
+          <div class="phase-line" aria-hidden="true"></div>
+          <div class="phase-step" data-phase-step="playing"><span>02</span>Play</div>
+          <div class="phase-line" aria-hidden="true"></div>
+          <div class="phase-step" data-phase-step="complete"><span>03</span>Result</div>
+        </div>
+
+        <div class="topbar-actions">
+          <div class="engine-pill" id="engine-status" title="Bot decisions run in a WebAssembly module">
+            <span class="status-dot" aria-hidden="true"></span>
+            <span id="engine-label">Loading bot</span>
+          </div>
+          <button class="button button-quiet" id="new-deal" type="button">New deal</button>
+        </div>
+      </header>
+
+      <main class="game-layout">
+        <section class="table-column" aria-label="Bridge table">
+          <div class="table-surface">
+            <div class="table-grain" aria-hidden="true"></div>
+            <div class="table-watermark" aria-hidden="true">BRIDGE ROOM</div>
+
+            <div class="seat seat-north" id="seat-north">
+              <div class="seat-avatar">N</div>
+              <div class="seat-copy">
+                <strong>North</strong>
+                <span class="seat-role">Partner</span>
+              </div>
+              <div class="mini-hand" id="north-hand" aria-label="North's hand"></div>
+            </div>
+
+            <div class="seat seat-west" id="seat-west">
+              <div class="seat-avatar">W</div>
+              <div class="seat-copy">
+                <strong>West</strong>
+                <span class="seat-role">Opponent</span>
+              </div>
+              <div class="mini-hand" id="west-hand" aria-label="West's hand"></div>
+            </div>
+
+            <div class="seat seat-east" id="seat-east">
+              <div class="seat-avatar">E</div>
+              <div class="seat-copy">
+                <strong>East</strong>
+                <span class="seat-role">Opponent</span>
+              </div>
+              <div class="mini-hand" id="east-hand" aria-label="East's hand"></div>
+            </div>
+
+            <div class="center-stage">
+              <div class="contract-plaque" id="contract-plaque">
+                <span class="eyebrow" id="plaque-eyebrow">Auction in progress</span>
+                <strong id="plaque-main">Opening lead</strong>
+                <span id="plaque-sub">North to bid</span>
+              </div>
+              <div class="trick-area" id="trick-area" aria-label="Current trick"></div>
+              <div class="turn-banner" id="turn-banner" aria-live="polite">Waiting for the deal…</div>
+            </div>
+
+            <div class="south-marker" aria-hidden="true">
+              <div class="seat-avatar is-you">S</div>
+              <span>You</span>
+            </div>
+          </div>
+
+          <section class="hand-zone" aria-label="Your cards">
+            <div class="hand-heading">
+              <div>
+                <span class="eyebrow">Your hand</span>
+                <h2>South <span class="you-tag">You</span></h2>
+              </div>
+              <div class="hand-actions">
+                <div class="hand-metrics">
+                  <span><strong id="hcp-value">–</strong> HCP</span>
+                  <span id="shape-value">Dealing…</span>
+                </div>
+                <button class="button button-secondary auto-play-toggle" id="auto-play-south" type="button" aria-pressed="false" disabled>Auto play South</button>
+              </div>
+            </div>
+
+            <div class="dummy-zone" id="dummy-zone" hidden>
+              <div class="dummy-heading">
+                <span>North · dummy</span>
+                <span>You control this hand</span>
+              </div>
+              <div class="card-hand dummy-hand" id="dummy-hand"></div>
+            </div>
+
+            <div class="card-hand" id="player-hand" aria-label="South's hand"></div>
+            <div class="hand-hint" id="hand-hint">Your cards will appear when the deal is ready.</div>
+          </section>
+
+          <div class="session-strip" aria-label="Session information">
+            <div><span>Deal</span><strong id="deal-value">01</strong></div>
+            <div><span>Dealer</span><strong id="dealer-value">North</strong></div>
+            <div><span>Vulnerability</span><strong>None</strong></div>
+            <div class="session-score"><span>Session N/S</span><strong id="score-ns">0</strong></div>
+            <div class="session-score"><span>Session E/W</span><strong id="score-ew">0</strong></div>
+          </div>
+        </section>
+
+        <aside class="side-panel" aria-label="Game controls and auction">
+          <section class="panel auction-panel">
+            <div class="panel-heading">
+              <div>
+                <span class="eyebrow">Contract</span>
+                <h2 id="auction-title">The auction</h2>
+              </div>
+              <span class="live-badge" id="turn-badge">Live</span>
+            </div>
+
+            <div class="bid-summary">
+              <div>
+                <span>Current bid</span>
+                <strong id="current-bid">—</strong>
+              </div>
+              <div>
+                <span>Declarer</span>
+                <strong id="current-declarer">—</strong>
+              </div>
+            </div>
+
+            <div id="bidding-controls">
+              <div class="control-label"><span>Choose a level</span><span id="bid-preview">1♣</span></div>
+              <div class="level-picker" role="group" aria-label="Bid level">
+                <button type="button" data-level="1" class="is-selected" aria-pressed="true">1</button>
+                <button type="button" data-level="2" aria-pressed="false">2</button>
+                <button type="button" data-level="3" aria-pressed="false">3</button>
+                <button type="button" data-level="4" aria-pressed="false">4</button>
+                <button type="button" data-level="5" aria-pressed="false">5</button>
+                <button type="button" data-level="6" aria-pressed="false">6</button>
+                <button type="button" data-level="7" aria-pressed="false">7</button>
+              </div>
+              <div class="suit-picker" role="group" aria-label="Bid denomination">
+                <button type="button" data-denomination="0" class="suit-black is-selected" aria-pressed="true">♣</button>
+                <button type="button" data-denomination="1" class="suit-red" aria-pressed="false">♦</button>
+                <button type="button" data-denomination="2" class="suit-red" aria-pressed="false">♥</button>
+                <button type="button" data-denomination="3" class="suit-black" aria-pressed="false">♠</button>
+                <button type="button" data-denomination="4" class="suit-nt" aria-pressed="false">NT</button>
+              </div>
+              <div class="bid-actions">
+                <button class="button button-primary" id="place-bid" type="button">Bid <span id="place-bid-label">1♣</span></button>
+                <button class="button button-secondary" id="pass-bid" type="button">Pass</button>
+              </div>
+              <div class="double-actions">
+                <button class="button button-ghost" id="double-bid" type="button">Double</button>
+                <button class="button button-ghost" id="redouble-bid" type="button">Redouble</button>
+              </div>
+              <p class="control-note" id="control-note">Bots bid automatically. Your turn is highlighted.</p>
+            </div>
+
+            <div class="play-summary" id="play-summary" hidden>
+              <div class="play-contract">
+                <span>Final contract</span>
+                <strong id="final-contract">—</strong>
+              </div>
+              <div class="trick-progress">
+                <div class="progress-copy"><span>Declarer tricks</span><strong id="trick-progress-label">0 / 7</strong></div>
+                <div class="progress-track"><span id="trick-progress-bar"></span></div>
+              </div>
+              <div class="play-facts">
+                <div><span>Trump</span><strong id="trump-value">—</strong></div>
+                <div><span>Opening leader</span><strong id="leader-value">—</strong></div>
+              </div>
+              <p class="control-note" id="play-control-note">Follow suit if you can. The bot handles its own hands.</p>
+            </div>
+          </section>
+
+          <section class="panel log-panel">
+            <div class="panel-heading compact">
+              <div>
+                <span class="eyebrow">At the table</span>
+                <h2>Play-by-play</h2>
+              </div>
+              <button class="text-button" id="rules-button" type="button">Rules</button>
+            </div>
+            <ol class="event-log" id="event-log" aria-live="polite"></ol>
+          </section>
+
+          <details class="panel research-panel" open>
+            <summary>
+              <span><span class="eyebrow">Private research</span><strong>Hybrid engine</strong></span>
+              <span class="live-badge" id="hybrid-status">Loading</span>
+            </summary>
+            <p class="research-note">Compare BEN-only decisions with sampled-deal DDS, PIMC rollouts, and bounded auction/card search. Slow solver calls time out to PIMC; everything runs locally.</p>
+            <div class="research-toggles">
+              <label><input id="hybrid-enabled" type="checkbox" checked> Hybrid</label>
+              <label><input id="hybrid-dds" type="checkbox" checked> DDS</label>
+              <label><input id="hybrid-pimc" type="checkbox" checked> PIMC</label>
+              <label><input id="hybrid-search" type="checkbox" checked> Search</label>
+            </div>
+            <div class="research-grid">
+              <label><span>Samples <output id="hybrid-samples-value">4</output></span><input id="hybrid-samples" type="range" min="1" max="16" step="1" value="4"></label>
+              <label><span>Candidates <output id="hybrid-candidates-value">4</output></span><input id="hybrid-candidates" type="range" min="1" max="8" step="1" value="4"></label>
+              <label><span>Budget <output id="hybrid-budget-value">1200 ms</output></span><input id="hybrid-budget" type="range" min="200" max="5000" step="100" value="1200"></label>
+              <label><span>Search weight <output id="hybrid-weight-value">80%</output></span><input id="hybrid-weight" type="range" min="0" max="100" step="5" value="80"></label>
+              <label><span>PIMC mix <output id="hybrid-pimc-weight-value">25%</output></span><input id="hybrid-pimc-weight" type="range" min="0" max="100" step="5" value="25"></label>
+              <label><span>Playouts <output id="hybrid-playouts-value">1</output></span><input id="hybrid-playouts" type="range" min="1" max="4" step="1" value="1"></label>
+            </div>
+            <p class="research-status" id="hybrid-detail">DDS worker warming…</p>
+          </details>
+
+          <section class="panel bot-log-panel">
+            <div class="panel-heading compact">
+              <div>
+                <span class="eyebrow">Hybrid policy</span>
+                <h2>Bot thinking log</h2>
+              </div>
+              <div class="bot-log-actions">
+                <span class="live-badge" id="bot-log-count">0</span>
+                <button class="text-button" id="clear-bot-log" type="button">Clear</button>
+              </div>
+            </div>
+            <ol class="bot-decision-log" id="bot-decision-log" role="log" aria-live="polite" aria-label="Bot model decisions"></ol>
+            <p class="bot-log-note">Hybrid scores blend neural candidates with solver/search value. Heuristic fallbacks do not produce candidate scores.</p>
+          </section>
+        </aside>
+      </main>
+
+      <footer class="page-footer">
+        <span>Bridge Room · Practice scoring · Non-vulnerable</span>
+        <span>BEN neural · DDS WebAssembly · PIMC research search · <a href="./licenses/THIRD-PARTY-NOTICES.txt">Licenses &amp; source</a></span>
+      </footer>
+    </div>
+
+    <dialog class="modal rules-modal" id="rules-dialog">
+      <div class="modal-heading">
+        <div><span class="eyebrow">Quick guide</span><h2>How to play</h2></div>
+        <button class="icon-button" type="button" data-close-dialog="rules-dialog" aria-label="Close rules">×</button>
+      </div>
+      <div class="rules-grid">
+        <section><span>01</span><h3>Bid for a contract</h3><p>Choose a level from 1 to 7 and a strain. You need six plus the bid level. Three passes close the auction.</p></section>
+        <section><span>02</span><h3>Play the cards</h3><p>The player left of declarer leads. Follow suit when possible; otherwise play any card. Highest trump, or highest card of the led suit, wins.</p></section>
+        <section><span>03</span><h3>Work with your partner</h3><p>North is your partner. If your side declares, you also control the dummy hand shown above your cards.</p></section>
+        <section><span>04</span><h3>Make your contract</h3><p>Declarer needs six plus the contract level. This table uses standard non-vulnerable contract and undertrick scoring.</p></section>
+      </div>
+      <p class="rules-footnote">Bots combine BEN’s int8 neural candidates with single-threaded DDS WebAssembly, information-set sampling, PIMC rollouts, and bounded auction/card search. This is an independent research port, not a claim of full upstream BEN or BGADLL equivalence. No cards or game data leave your browser. <a href="./licenses/THIRD-PARTY-NOTICES.txt">Licenses, attribution, and source</a>.</p>
+    </dialog>
+
+    <dialog class="modal result-modal" id="result-dialog">
+      <div class="result-topline">
+        <span class="eyebrow">Deal complete</span>
+        <span id="result-contract">—</span>
+      </div>
+      <div class="result-score" id="result-score">0</div>
+      <h2 id="result-title">Contract made</h2>
+      <p id="result-detail"></p>
+      <div class="result-stats">
+        <div><span>Declarer</span><strong id="result-declarer">—</strong></div>
+        <div><span>Tricks</span><strong id="result-tricks">—</strong></div>
+        <div><span>Scored to</span><strong id="result-side">—</strong></div>
+      </div>
+      <div class="result-actions">
+        <button class="button button-primary" id="next-deal" type="button">Deal again</button>
+        <button class="button button-secondary" type="button" data-close-dialog="result-dialog">Review table</button>
+      </div>
+    </dialog>
+  </body>
+</html>

@@ -1,0 +1,203 @@
+export const DEFAULT_HYBRID_OPTIONS = Object.freeze({
+  enabled: true,
+  dds: true,
+  pimc: true,
+  search: true,
+  samples: 4,
+  candidateCount: 4,
+  timeBudgetMs: 1200,
+  searchWeight: 0.8,
+  pimcWeight: 0.25,
+  playouts: 1,
+  maxExactWorlds: 512,
+});
+
+function clamp(value, minimum, maximum) {
+  return Math.max(minimum, Math.min(maximum, value));
+}
+
+export function normalizeHybridOptions(options = {}) {
+  return {
+    enabled: options.enabled !== false,
+    dds: options.dds !== false,
+    pimc: options.pimc !== false,
+    search: options.search !== false,
+    samples: clamp(Math.round(Number(options.samples) || DEFAULT_HYBRID_OPTIONS.samples), 1, 32),
+    candidateCount: clamp(Math.round(Number(options.candidateCount) || DEFAULT_HYBRID_OPTIONS.candidateCount), 1, 12),
+    timeBudgetMs: clamp(Math.round(Number(options.timeBudgetMs) || DEFAULT_HYBRID_OPTIONS.timeBudgetMs), 50, 10000),
+    searchWeight: clamp(
+      Number.isFinite(Number(options.searchWeight)) ? Number(options.searchWeight) : DEFAULT_HYBRID_OPTIONS.searchWeight,
+      0,
+      1,
+    ),
+    pimcWeight: clamp(
+      Number.isFinite(Number(options.pimcWeight)) ? Number(options.pimcWeight) : DEFAULT_HYBRID_OPTIONS.pimcWeight,
+      0,
+      1,
+    ),
+    playouts: clamp(Math.round(Number(options.playouts) || DEFAULT_HYBRID_OPTIONS.playouts), 1, 4),
+    maxExactWorlds: clamp(Math.round(Number(options.maxExactWorlds) || DEFAULT_HYBRID_OPTIONS.maxExactWorlds), 1, 4096),
+  };
+}
+
+export class HybridSearchClient {
+  constructor({ onStatus } = {}) {
+    this.options = { ...DEFAULT_HYBRID_OPTIONS };
+    this.status = "idle";
+    this.ddsAvailable = false;
+    this.error = null;
+    this.worker = null;
+    this.readyPromise = null;
+    this.pending = new Map();
+    this.nextId = 1;
+    this.onStatus = onStatus;
+  }
+
+  emitStatus(status = this.status, detail = {}) {
+    this.status = status;
+    try {
+      this.onStatus?.(status, { dds: this.ddsAvailable, error: this.error, ...detail });
+    } catch (error) {
+      console.warn("Hybrid status callback failed.", error);
+    }
+  }
+
+  configure(options = {}) {
+    this.options = normalizeHybridOptions({ ...this.options, ...options });
+    if (this.options.enabled && !this.worker) {
+      this.init().catch(() => {});
+    } else if (!this.options.enabled) {
+      this.emitStatus("idle");
+    }
+    return this.options;
+  }
+
+  init() {
+    if (this.readyPromise) return this.readyPromise;
+    if (!this.options.enabled) return Promise.reject(new Error("Hybrid search is disabled."));
+    if (typeof Worker === "undefined") {
+      this.error = new Error("Web Workers are unavailable.");
+      this.emitStatus("error");
+      return Promise.reject(this.error);
+    }
+
+    this.emitStatus("loading");
+    this.readyPromise = new Promise((resolve, reject) => {
+      let settled = false;
+      const timeout = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        this.error = new Error("DDS worker initialization timed out.");
+        this.emitStatus("error");
+        this.terminate();
+        reject(this.error);
+      }, 20000);
+
+      try {
+        this.worker = new Worker(new URL("./search-worker.js", import.meta.url));
+      } catch (error) {
+        settled = true;
+        clearTimeout(timeout);
+        this.error = error;
+        this.emitStatus("error");
+        reject(error);
+        return;
+      }
+
+      this.worker.onmessage = (event) => {
+        const message = event.data || {};
+        if (message.type === "status") {
+          this.ddsAvailable = Boolean(message.dds);
+          this.error = message.error ? new Error(message.error) : null;
+          this.emitStatus(this.ddsAvailable ? "ready" : "pimc");
+          return;
+        }
+        if (message.type === "ready") {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timeout);
+          this.ddsAvailable = message.dds;
+          this.error = message.error ? new Error(message.error) : null;
+          this.emitStatus(this.error ? "pimc" : "ready");
+          resolve({ dds: this.ddsAvailable, error: this.error });
+          return;
+        }
+        if (message.type === "result") {
+          const pending = this.pending.get(message.id);
+          if (!pending) return;
+          this.pending.delete(message.id);
+          clearTimeout(pending.timeout);
+          pending.resolve(message.result);
+          return;
+        }
+        if (message.type === "error") {
+          const pending = this.pending.get(message.id);
+          if (!pending) return;
+          this.pending.delete(message.id);
+          clearTimeout(pending.timeout);
+          pending.reject(new Error(message.message || "Hybrid worker failed."));
+        }
+      };
+      this.worker.onerror = (event) => {
+        const error = new Error(event.message || "Hybrid worker failed.");
+        if (!settled) {
+          settled = true;
+          clearTimeout(timeout);
+          this.error = error;
+          this.emitStatus("error");
+          this.terminate();
+          reject(error);
+          return;
+        }
+        this.failPending(error);
+      };
+      this.worker.postMessage({ type: "init" });
+    });
+    return this.readyPromise;
+  }
+
+  failPending(error) {
+    for (const pending of this.pending.values()) {
+      clearTimeout(pending.timeout);
+      pending.reject(error);
+    }
+    this.pending.clear();
+  }
+
+  terminate() {
+    if (this.worker) this.worker.terminate();
+    this.worker = null;
+    this.readyPromise = null;
+  }
+
+  cancel() {
+    const error = new Error("Hybrid search cancelled.");
+    this.failPending(error);
+    this.terminate();
+    this.emitStatus("idle");
+  }
+
+  async evaluate(request) {
+    if (!this.options.enabled) throw new Error("Hybrid search is disabled.");
+    await this.init();
+    const id = this.nextId++;
+    const timeoutMs = this.options.timeBudgetMs + 2500;
+    return new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => {
+        this.pending.delete(id);
+        const error = new Error(`Hybrid search timed out after ${timeoutMs} ms.`);
+        this.error = error;
+        this.emitStatus("error");
+        this.failPending(error);
+        this.terminate();
+        reject(error);
+      }, timeoutMs);
+      this.pending.set(id, { resolve, reject, timeout });
+      this.worker.postMessage({
+        type: "evaluate",
+        id,
+        request: { ...request, options: { ...this.options } },
+      });
+    });
+  }
+}

@@ -1,0 +1,100 @@
+BRIDGE ROOM — THIRD-PARTY AND MODIFICATION NOTICES
+
+BEN neural bridge policy
+------------------------
+Project: BEN (Bridge Engine)
+Author: Lars Serker (lorserker)
+Source: https://github.com/lorserker/ben
+Pinned source revision: 91e06e634612fc1667427772c47b749473281cfb
+License: GNU General Public License v3
+License text: ./BEN-GPL-3.0.txt
+
+The BEN-derived files in this distribution are:
+  ../ben_features.js
+  ../ben.js
+  ../assets/models/ben/*.onnx
+
+Modifications made for Bridge Room on 2026-11-23:
+  - Ported the 24-card auction encoder, 32-card player encoder, opening-lead
+    feature construction, and legal-move selection from Python to JavaScript.
+  - Added asynchronous ONNX Runtime Web session management.
+  - Added external legality masking and deterministic card selection.
+  - Added optional decision telemetry for model choice, latency, legal-move
+    counts, and top candidate scores; telemetry stays in the browser.
+  - Converted the selected BEN ONNX models from float32 to int8 dynamic
+    quantization to fit the static-site deployment limit.
+  - Added evaluation methods that expose ranked legal neural candidates to
+    the hybrid research layer while preserving the original public methods.
+  - Integrated the policy with an independent JavaScript bridge rules engine,
+    DDS/PIMC/search evaluation, and a heuristic WebAssembly/JavaScript fallback.
+  - The hybrid layer is an independent port of the published high-level BEN
+    pipeline. It does not include BEN's native BGADLL playout library, BBA,
+    SuitC, claims, or every upstream carding adjustment, and is not represented
+    as producing full upstream BEN-equivalent play.
+
+The BEN-derived files and quantized models are provided under GPL-3.0. The
+corresponding JavaScript source is included in this distribution. The pinned
+upstream repository above provides the original Python source and float32
+models. THERE IS NO WARRANTY for the BEN-derived work, to the extent permitted
+by applicable law.
+
+DDS double-dummy solver
+------------------------
+Project: Double Dummy Solver (DDS)
+Source: https://github.com/dds-bridge/dds
+Pinned source revision: 9c41963489595c7bad4fc0e6adf2213e73fa9910
+License: Apache License 2.0
+License text: ./DDS-APACHE-2.0.txt
+
+Vendored build artifacts:
+  ../assets/dds/dds_web_wasm.js
+  ../assets/dds/dds_web_wasm.wasm
+
+Modifications made for Bridge Room on 2026-11-23:
+  - Built the official browser C ABI as a single-threaded Emscripten module.
+  - Disabled pthread/SharedArrayBuffer requirements for ordinary static hosting.
+  - Set a 128 MiB initial memory floor with growth and an 8 MiB stack.
+  - Added the JavaScript DDSBridge wrapper, PBN conversion, current-trick
+    encoding, result caching, worker integration, and parity tests.
+
+The upstream browser wrapper is Copyright 2020-2026 Adam Wildavsky and is
+provided under the MIT license; see ./DDS-WRAPPER-MIT.txt. The DDS solver and
+generated WebAssembly artifact are provided under Apache-2.0. There is no
+WARRANTY for the DDS-derived work, to the extent permitted by applicable law.
+
+Bridge Room hybrid research layer
+----------------------------------
+The files ../hybrid.js, ../search-worker.js, ../dds-core.js, and
+../hybrid-worker-core.js implement an independent browser research layer:
+information-set sampling from visible cards only, exact enumeration for small
+hidden-card sets, sampled-deal DDS evaluation, deterministic constrained PIMC
+playouts, heuristic auction rollouts, duplicate-score comparison, bounded time
+and sample budgets, and neural/search value merging.
+
+PIMC/BGADLL caveat: upstream BEN contains wrappers for native BGADLL
+playout libraries, but the corresponding playout/fusion source and a separate
+binary license were not identified in the pinned BEN repository. No BGADLL
+binary or wrapper is redistributed here. The included PIMC implementation is
+original JavaScript using independently written heuristic playouts over
+information-set-consistent sampled deals; exact native BGADLL policy
+equivalence is not claimed.
+
+ONNX Runtime Web
+----------------
+Project: ONNX Runtime
+Copyright: Microsoft Corporation
+Source: https://github.com/microsoft/onnxruntime
+Version: 1.31.1
+License: MIT
+License text: ./ONNX-RUNTIME-MIT.txt
+
+Vendored runtime files:
+  ../assets/ort/ort.wasm.min.mjs
+  ../assets/ort/ort-wasm-simd-threaded.mjs
+  ../assets/ort/ort-wasm-simd-threaded.wasm
+
+Bridge Room heuristic fallback
+------------------------------
+The original bridge_bot.wasm heuristic fallback is part of Bridge Room and is
+not derived from BEN. It is used only when the BEN neural runtime or a required
+model is unavailable.
