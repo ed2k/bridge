@@ -1,0 +1,5 @@
+{
+  "name": "Bridge Room",
+  "description": "Play contract bridge against BEN-powered neural bots running privately in your browser with WebAssembly.",
+  "requestFramePermissions": []
+}
