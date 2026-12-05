@@ -69,6 +69,15 @@
     return cards;
   }
 
+  function playedCardsBySeat(context) {
+    const bySeat = [[], [], [], []];
+    for (const trick of context.trickHistory || []) {
+      for (const play of trick.cards || []) bySeat[play.seat].push(play.card);
+    }
+    for (const play of context.trick || []) bySeat[play.seat].push(play.card);
+    return bySeat;
+  }
+
   function inferVoids(context) {
     const voids = Array.from({ length: 4 }, () => new Set());
     const tricks = [...(context.trickHistory || []), ...(context.trick?.length ? [{ cards: context.trick }] : [])];
@@ -82,31 +91,145 @@
     return voids.map((suits) => [...suits]);
   }
 
-  function auctionLikelihood(world, context) {
-    let likelihood = 1;
+  function auctionLogLikelihood(world, context) {
+    let logL = 0;
     let highest = null;
     let passes = 0;
+    const metrics = world.map((hand) => handMetrics(hand));
+    const bidsBySeat = [[], [], [], []];
+    const partnerSuitBySide = [null, null];
+
     for (const call of context.auctionLog || []) {
       if (!["bid", "pass", "double", "redouble"].includes(call.type)) continue;
-      const { hcp, shape } = handMetrics(world[call.seat]);
+      const seat = call.seat;
+      const side = seat % 2;
+      const { hcp, shape } = metrics[seat];
+      const maxSuit = Math.max(...shape);
+      const minSuit = Math.min(...shape);
+      const balanced = minSuit >= 2 && maxSuit <= 5;
+      const semiBalanced = minSuit >= 2 && maxSuit <= 6;
+
       if (call.type === "bid") {
-        const expected = 9 + call.level * 3 + (call.denomination === 4 ? 0 : 1);
-        const shapeBonus = shape[call.denomination] >= 5 ? 0.18 : 0;
-        likelihood *= clamp(Math.exp(-Math.abs(hcp - expected) / 5) + shapeBonus, 0.01, 1);
+        const level = call.level;
+        const denom = call.denomination; // 0=C,1=D,2=H,3=S,4=NT
+        const prevBids = bidsBySeat[seat];
+        const isOpening = !highest;
+        const isOvercall = Boolean(highest && highest.seat % 2 !== side && prevBids.length === 0);
+        const isRebidOwn = denom < 4 && prevBids.some((b) => b.denomination === denom);
+        const isPartnerRaise = denom < 4 && !isRebidOwn && partnerSuitBySide[side] === denom;
+
+        if (isOpening) {
+          if (level === 1 && denom === 4) {
+            // 1NT opening: 15-17 balanced
+            logL -= Math.pow(hcp - 16, 2) / 3.5;
+            if (!balanced) logL -= semiBalanced ? 1.2 : 2.6;
+          } else if (level === 2 && denom === 4) {
+            // 2NT opening: 20-21 balanced
+            logL -= Math.pow(hcp - 20.5, 2) / 3.0;
+            if (!balanced) logL -= semiBalanced ? 1.0 : 2.2;
+          } else if (level === 2 && denom === 0) {
+            // Strong 2C opening: 21+ HCP
+            if (hcp < 20) logL -= (20 - hcp) * 0.7;
+          } else if (level === 1 && (denom === 2 || denom === 3)) {
+            // 1H / 1S opening: 11-21 HCP, 5+ card major
+            if (hcp < 11) logL -= (11 - hcp) * 0.65;
+            else if (hcp > 21) logL -= (hcp - 21) * 0.5;
+            if (shape[denom] <= 3) logL -= 2.8;
+            else if (shape[denom] === 4) logL -= 1.3;
+          } else if (level === 1 && (denom === 0 || denom === 1)) {
+            // 1C / 1D opening: 11-21 HCP, 3+ minor
+            if (hcp < 11) logL -= (11 - hcp) * 0.6;
+            else if (hcp > 21) logL -= (hcp - 21) * 0.45;
+            if (shape[denom] < 3) logL -= 2.0;
+          } else if (level === 2 && denom >= 1 && denom <= 3) {
+            // Weak two: 5-11 HCP, 6+ suit
+            if (hcp < 5) logL -= (5 - hcp) * 0.5;
+            else if (hcp > 11) logL -= (hcp - 11) * 0.55;
+            if (shape[denom] <= 4) logL -= 2.8;
+            else if (shape[denom] === 5) logL -= 1.1;
+          } else if (level >= 3 && denom < 4) {
+            // Preempt: 7+ suit (or 8+ at 4-level), 4-11 HCP
+            const wantLen = level >= 4 ? 7 : 6;
+            if (shape[denom] < wantLen) logL -= (wantLen - shape[denom]) * 1.4;
+            if (hcp > 12) logL -= (hcp - 12) * 0.45;
+          }
+        } else if (isRebidOwn) {
+          // Rebid of own suit (e.g. 1H - 1S - 2H or jump 3H): promises 6+ cards!
+          const prevOwn = prevBids.find((b) => b.denomination === denom);
+          const isJump = prevOwn && level >= prevOwn.level + 2;
+          if (shape[denom] <= 4) logL -= 3.2;
+          else if (shape[denom] === 5) logL -= 1.5;
+          else if (shape[denom] >= 6) logL += 0.45;
+          if (isJump) {
+            if (hcp < 15) logL -= (15 - hcp) * 0.55;
+            if (shape[denom] >= 7) logL += 0.35;
+          }
+        } else if (isOvercall) {
+          if (denom === 4 && level === 1) {
+            logL -= Math.pow(hcp - 16.5, 2) / 4.0;
+            if (!semiBalanced) logL -= 1.6;
+          } else if (denom < 4) {
+            const minHcp = level === 1 ? 8 : 10;
+            if (hcp < minHcp) logL -= (minHcp - hcp) * 0.45;
+            if (shape[denom] <= 3) logL -= 2.4;
+            else if (shape[denom] === 4) logL -= 1.0;
+          }
+        } else if (isPartnerRaise) {
+          // Raising partner's suit
+          const minSupport = prevBids.length === 0 ? 3 : 2;
+          if (shape[denom] < minSupport) logL -= (minSupport - shape[denom]) * 1.2;
+          const minHcp = level >= 4 ? 8 : level === 3 ? 9 : 6;
+          if (hcp < minHcp) logL -= (minHcp - hcp) * 0.35;
+        } else if (denom < 4) {
+          // New suit response / rebid
+          const minLen = level === 1 ? 4 : (level === 2 && denom === 2 ? 5 : 4);
+          if (shape[denom] < minLen) logL -= (minLen - shape[denom]) * 1.1;
+          const minHcp = level === 1 ? 6 : 10;
+          if (hcp < minHcp) logL -= (minHcp - hcp) * 0.35;
+        } else {
+          // NT response/rebid
+          const expected = level === 1 ? 8.5 : level === 2 ? 12 : 13.5;
+          logL -= Math.abs(hcp - expected) * 0.2;
+          if (minSuit === 0) logL -= 1.2;
+        }
+
+        bidsBySeat[seat].push(call);
+        if (denom < 4 && partnerSuitBySide[side] == null) {
+          partnerSuitBySide[side] = denom;
+        }
         highest = call;
         passes = 0;
       } else if (call.type === "pass") {
         passes += 1;
-        if (!highest) likelihood *= hcp < 12 ? 0.92 : 0.12;
-        else if (highest.seat % 2 === call.seat % 2) likelihood *= hcp < 8 + highest.level * 2 ? 0.88 : 0.22;
-        else likelihood *= hcp < 10 + highest.level * 3 ? 0.9 : 0.18;
-      } else {
-        likelihood *= highest && highest.seat % 2 !== call.seat % 2 && hcp >= 12 ? 0.55 : 0.04;
+        if (!highest) {
+          // Passed as opener: rarely 13+ HCP
+          if (hcp >= 13) logL -= (hcp - 11.5) * 0.7;
+        } else if (bidsBySeat[seat].length === 0) {
+          // Never entered auction
+          if (highest.seat % 2 !== side) {
+            if (hcp >= 13) logL -= (hcp - 12) * 0.45;
+          } else {
+            const cap = 7 + highest.level * 2;
+            if (hcp > cap) logL -= (hcp - cap) * 0.35;
+          }
+        }
+      } else if (call.type === "double") {
+        if (hcp < 11) logL -= (11 - hcp) * 0.55;
+        if (highest && highest.denomination < 4 && highest.level <= 2 && shape[highest.denomination] >= 4) {
+          logL -= 0.9;
+        }
+        passes = 0;
+      } else if (call.type === "redouble") {
+        if (hcp < 10) logL -= (10 - hcp) * 0.5;
         passes = 0;
       }
       if ((!highest && passes >= 4) || (highest && passes >= 3)) break;
     }
-    return Math.max(0.0001, likelihood);
+    return logL;
+  }
+
+  function auctionLikelihood(world, context) {
+    return Math.exp(clamp(auctionLogLikelihood(world, context), -25, 0));
   }
 
   function worldKey(world) {
@@ -179,11 +302,47 @@
       if (enumerated.length) return enumerated.map((world) => ({ world, exact: true }));
     }
 
-    const target = clamp(Math.round(options.samples || 4), 1, 32);
-    const worlds = [];
+    const target = clamp(Math.round(options.samples || 8), 1, 32);
+    const playedBySeat = context.phase === "play" ? playedCardsBySeat(context) : null;
+    const hasAuction = (context.auctionLog || []).some((call) => ["bid", "pass", "double", "redouble"].includes(call.type));
     const seen = new Set();
-    let relaxation = 1;
-    const maxAttempts = target * 300 + 500;
+
+    if (hasAuction) {
+      const poolGoal = Math.min(360, Math.max(120, target * 24));
+      const maxAttempts = poolGoal * 4 + 200;
+      const candidates = [];
+      for (let attempt = 0; attempt < maxAttempts && candidates.length < poolGoal; attempt += 1) {
+        const pool = shuffled(deck, random);
+        const world = visible.map((hand) => hand == null ? [] : [...hand]);
+        let offset = 0;
+        for (const seat of seats) {
+          world[seat] = pool.slice(offset, offset + counts[seat]);
+          offset += counts[seat];
+        }
+        if (!validWorld(world)) continue;
+        const key = worldKey(world);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const fullWorld = playedBySeat
+          ? world.map((hand, seat) => [...hand, ...playedBySeat[seat]])
+          : world;
+        const logL = auctionLogLikelihood(fullWorld, context);
+        candidates.push({ world, logL, exact: false });
+      }
+      if (candidates.length) {
+        candidates.sort((left, right) => right.logL - left.logL);
+        const chosen = candidates.slice(0, target);
+        const maxLogL = chosen[0].logL;
+        return chosen.map((item) => ({
+          world: item.world,
+          exact: false,
+          weight: Math.exp(clamp((item.logL - maxLogL) * 0.7, -8, 0)),
+        }));
+      }
+    }
+
+    const worlds = [];
+    const maxAttempts = target * 120 + 200;
     for (let attempt = 0; attempt < maxAttempts && worlds.length < target; attempt += 1) {
       const pool = shuffled(deck, random);
       const world = visible.map((hand) => hand == null ? [] : [...hand]);
@@ -195,11 +354,8 @@
       if (!validWorld(world)) continue;
       const key = worldKey(world);
       if (seen.has(key)) continue;
-      const acceptance = context.phase === "bid" ? auctionLikelihood(world, context) : 1;
-      if (random() > clamp(acceptance * relaxation, 0, 1)) continue;
       seen.add(key);
-      worlds.push({ world, exact: false });
-      if (worlds.length === Math.max(1, Math.floor(target / 2))) relaxation = 2.5;
+      worlds.push({ world, exact: false, weight: 1 });
     }
     if (!worlds.length) {
       const pool = shuffled(deck, random);
@@ -209,7 +365,7 @@
         world[seat] = pool.slice(offset, offset + counts[seat]);
         offset += counts[seat];
       }
-      worlds.push({ world, exact: false });
+      worlds.push({ world, exact: false, weight: 1 });
     }
     return worlds;
   }
@@ -463,8 +619,8 @@
   }
 
   function searchUtility(actorScore, goalProbability, actorTricks) {
-    const scorePart = Math.tanh(actorScore / 12);
-    return clamp((scorePart + 1) / 2 * 0.55 + goalProbability * 0.35 + actorTricks / 13 * 0.1, 0, 1);
+    const scorePart = Math.tanh(actorScore / 250);
+    return clamp((scorePart + 1) / 2 * 0.5 + goalProbability * 0.3 + actorTricks / 13 * 0.2, 0, 1);
   }
 
   function ddsTimeBudget(deadline) {
@@ -491,18 +647,37 @@
     const random = mulberry32(request.seed ?? hashString(JSON.stringify(context)));
     const samples = sampleWorlds({ ...context, phase: "play" }, options, random);
     const candidates = request.candidates.slice(0, clamp(options.candidateCount || 4, 1, 12));
-    const values = candidates.map(() => ({ dds: [], pimc: [], ddsMake: [], pimcMake: [] }));
+    const values = candidates.map(() => ({
+      dds: [], ddsW: [], pimc: [], pimcW: [],
+      ddsMake: [], pimcMake: [], ddsScore: [], pimcScore: [],
+    }));
     const target = context.contract.level + 6;
     const actorDeclarerSide = context.seat % 2 === context.declarer % 2;
+    const declarerVul = Boolean(
+      context.declarer % 2 === 0 ? context.vulnerability?.ns : context.vulnerability?.ew,
+    );
     const futureTricks = 13 - (context.trickHistory || []).length;
     let ddsSolves = 0;
     let pimcPlayouts = 0;
     let errors = 0;
     let lastError = null;
 
+    const weightedMean = (arr, weights) => {
+      if (!arr.length) return null;
+      let sum = 0;
+      let wSum = 0;
+      for (let i = 0; i < arr.length; i += 1) {
+        const w = weights[i] ?? 1;
+        sum += arr[i] * w;
+        wSum += w;
+      }
+      return wSum > 0 ? sum / wSum : mean(arr);
+    };
+
     for (const sample of samples) {
       if (performance.now() >= deadline) break;
       const world = sample.world;
+      const weight = sample.weight ?? 1;
       if (options.dds && dds) {
         try {
           const pbn = dds.toPbn(world);
@@ -519,8 +694,11 @@
             if (sideScore == null) return;
             const declarerFuture = actorDeclarerSide ? sideScore : futureTricks - sideScore;
             const total = past + declarerFuture;
+            const worldScore = scoreContract(context.contract, total, context.doubled || 0, declarerVul) * (actorDeclarerSide ? 1 : -1);
             values[index].dds.push(total);
+            values[index].ddsW.push(weight);
             values[index].ddsMake.push(total >= target ? 1 : 0);
+            values[index].ddsScore.push(worldScore);
           });
         } catch (error) {
           errors += 1;
@@ -534,8 +712,11 @@
           const playouts = clamp(Math.round(options.playouts || 1), 1, 4);
           for (let playout = 0; playout < playouts; playout += 1) {
             const total = simulateWorld(context, world, candidates[index].card, random);
+            const worldScore = scoreContract(context.contract, total, context.doubled || 0, declarerVul) * (actorDeclarerSide ? 1 : -1);
             values[index].pimc.push(total);
+            values[index].pimcW.push(weight);
             values[index].pimcMake.push(total >= target ? 1 : 0);
+            values[index].pimcScore.push(worldScore);
             pimcPlayouts += 1;
           }
         }
@@ -545,14 +726,18 @@
     const pimcWeight = options.dds && options.pimc ? clamp(Number(options.pimcWeight ?? 0.25), 0, 1) : 1;
     const evaluated = candidates.map((candidate, index) => {
       const value = values[index];
-      const ddsTricks = value.dds.length ? mean(value.dds) : null;
-      const pimcTricks = value.pimc.length ? mean(value.pimc) : null;
+      const ddsTricks = weightedMean(value.dds, value.ddsW);
+      const pimcTricks = weightedMean(value.pimc, value.pimcW);
       const tricks = ddsTricks == null ? pimcTricks : pimcTricks == null ? ddsTricks : ddsTricks * (1 - pimcWeight) + pimcTricks * pimcWeight;
-      const makeProbability = value.ddsMake.length
-        ? mean(value.ddsMake) * (1 - pimcWeight) + mean(value.pimcMake) * pimcWeight
-        : mean(value.pimcMake);
-      if (tricks == null) return { ...candidate, searchScore: null };
-      const actorScore = scoreContract(context.contract, tricks, context.doubled || 0, false) * (actorDeclarerSide ? 1 : -1);
+      const ddsScore = weightedMean(value.ddsScore, value.ddsW);
+      const pimcScore = weightedMean(value.pimcScore, value.pimcW);
+      const actorScore = ddsScore == null ? pimcScore : pimcScore == null ? ddsScore : ddsScore * (1 - pimcWeight) + pimcScore * pimcWeight;
+      const ddsMake = weightedMean(value.ddsMake, value.ddsW);
+      const pimcMake = weightedMean(value.pimcMake, value.pimcW);
+      const makeProbability = ddsMake != null
+        ? (pimcMake != null ? ddsMake * (1 - pimcWeight) + pimcMake * pimcWeight : ddsMake)
+        : (pimcMake ?? 0);
+      if (tricks == null || actorScore == null) return { ...candidate, searchScore: null };
       const actorTricks = actorDeclarerSide ? tricks : 13 - tricks;
       const goalProbability = actorDeclarerSide ? makeProbability : 1 - makeProbability;
       return {
@@ -669,10 +854,10 @@
 
   async function evaluateDecision(request, dds) {
     const options = {
-      samples: 4,
-      candidateCount: request.phase === "bid" ? 3 : 4,
-      searchWeight: 0.8,
-      pimcWeight: 0.25,
+      samples: 8,
+      candidateCount: request.phase === "bid" ? 3 : 6,
+      searchWeight: 0.85,
+      pimcWeight: 0.1,
       playouts: 1,
       maxExactWorlds: 512,
       ...request.options,
