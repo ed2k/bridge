@@ -165,7 +165,29 @@
             if (shape[denom] >= 7) logL += 0.35;
           }
         } else if (isOvercall) {
-          if (denom === 4 && level === 1) {
+          const isMichaels = highest && highest.level === 1 && denom < 4 && denom === highest.denomination && level === 2;
+          const isUnusual2NT = highest && highest.level === 1 && highest.denomination < 4 && level === 2 && denom === 4;
+          if (isMichaels) {
+            if (denom <= 1) {
+              if (shape[2] < 5) logL -= (5 - shape[2]) * 1.6;
+              if (shape[3] < 5) logL -= (5 - shape[3]) * 1.6;
+              if (shape[denom] >= 3) logL -= (shape[denom] - 2) * 1.2;
+            } else if (denom === 2) {
+              if (shape[3] < 5) logL -= (5 - shape[3]) * 1.6;
+              const bestMinor = Math.max(shape[0], shape[1]);
+              if (bestMinor < 5) logL -= (5 - bestMinor) * 1.4;
+              if (shape[2] >= 3) logL -= (shape[2] - 2) * 1.2;
+            } else {
+              if (shape[2] < 5) logL -= (5 - shape[2]) * 1.6;
+              const bestMinor = Math.max(shape[0], shape[1]);
+              if (bestMinor < 5) logL -= (5 - bestMinor) * 1.4;
+              if (shape[3] >= 3) logL -= (shape[3] - 2) * 1.2;
+            }
+          } else if (isUnusual2NT) {
+            const [u1, u2] = highest.denomination >= 2 ? [0, 1] : highest.denomination === 1 ? [0, 2] : [1, 2];
+            if (shape[u1] < 5) logL -= (5 - shape[u1]) * 1.5;
+            if (shape[u2] < 5) logL -= (5 - shape[u2]) * 1.5;
+          } else if (denom === 4 && level === 1) {
             logL -= Math.pow(hcp - 16.5, 2) / 4.0;
             if (!semiBalanced) logL -= 1.6;
           } else if (denom < 4) {
@@ -174,23 +196,78 @@
             if (shape[denom] <= 3) logL -= 2.4;
             else if (shape[denom] === 4) logL -= 1.0;
           }
-        } else if (isPartnerRaise) {
-          // Raising partner's suit
-          const minSupport = prevBids.length === 0 ? 3 : 2;
-          if (shape[denom] < minSupport) logL -= (minSupport - shape[denom]) * 1.2;
-          const minHcp = level >= 4 ? 8 : level === 3 ? 9 : 6;
-          if (hcp < minHcp) logL -= (minHcp - hcp) * 0.35;
-        } else if (denom < 4) {
-          // New suit response / rebid
-          const minLen = level === 1 ? 4 : (level === 2 && denom === 2 ? 5 : 4);
-          if (shape[denom] < minLen) logL -= (minLen - shape[denom]) * 1.1;
-          const minHcp = level === 1 ? 6 : 10;
-          if (hcp < minHcp) logL -= (minHcp - hcp) * 0.35;
         } else {
-          // NT response/rebid
-          const expected = level === 1 ? 8.5 : level === 2 ? 12 : 13.5;
-          logL -= Math.abs(hcp - expected) * 0.2;
-          if (minSuit === 0) logL -= 1.2;
+          const partnerOpenedNt = Boolean(
+            highest && highest.seat % 2 === side && highest.denomination === 4 && (highest.level === 1 || highest.level === 2),
+          );
+          const isStayman = partnerOpenedNt && denom === 0 && level === highest.level + 1;
+          const isTransfer = partnerOpenedNt && highest.level === 1 && level === 2 && (denom === 1 || denom === 2);
+          const isStaymanReply = (
+            prevBids.length === 1 &&
+            prevBids[0].denomination === 4 &&
+            prevBids[0].level === 1 &&
+            highest &&
+            highest.seat % 2 === side &&
+            highest.level === 2 &&
+            highest.denomination === 0 &&
+            level === 2 &&
+            denom >= 1 &&
+            denom <= 3
+          );
+          const isArtificialAsk = (
+            (level === 4 && denom === 0 && highest && highest.seat % 2 === side && highest.denomination === 4) ||
+            (level === 4 && denom === 4 && highest && highest.seat % 2 === side)
+          );
+          if (isStayman) {
+            if (hcp < (highest.level === 1 ? 8 : 4)) logL -= ((highest.level === 1 ? 8 : 4) - hcp) * 0.45;
+            if (Math.max(shape[2], shape[3]) < 4) logL -= 1.8;
+          } else if (isStaymanReply) {
+            if (denom === 1) {
+              if (shape[2] >= 4) logL -= 2.4;
+              if (shape[3] >= 4) logL -= 2.4;
+            } else if (shape[denom] < 4) {
+              logL -= 2.5;
+            }
+          } else if (isTransfer) {
+            const targetSuit = denom + 1; // 2D -> H(2), 2H -> S(3)
+            if (shape[targetSuit] < 5) logL -= (5 - shape[targetSuit]) * 1.6;
+          } else if (isArtificialAsk) {
+            // Gerber (4C over partner's NT) or Blackwood / Quantitative 4NT
+            if (hcp < 14) logL -= (14 - hcp) * 0.55;
+          } else if (isPartnerRaise) {
+            // Raising partner's suit
+            const minSupport = prevBids.length === 0 ? 3 : 2;
+            if (shape[denom] < minSupport) logL -= (minSupport - shape[denom]) * 1.2;
+            const minHcp = level >= 6 ? 13 : level >= 4 ? 8 : level === 3 ? 9 : 6;
+            if (hcp < minHcp) logL -= (minHcp - hcp) * 0.4;
+          } else if (denom < 4) {
+            // New suit response / rebid
+            const minLen = level === 1 ? 4 : (level === 2 && denom === 2 ? 5 : 4);
+            if (shape[denom] < minLen) logL -= (minLen - shape[denom]) * 1.1;
+            const minHcp = level >= 6 ? 14 : level === 1 ? 6 : 10;
+            if (hcp < minHcp) logL -= (minHcp - hcp) * 0.35;
+          } else {
+            // NT response/rebid
+            if (level === 1) {
+              const isOpenerRebid = prevBids.length === 1 && prevBids[0].level === 1;
+              const expected = isOpenerRebid ? 13 : 8.5;
+              const slope = isOpenerRebid ? 0.45 : 0.3;
+              logL -= Math.abs(hcp - expected) * slope;
+            } else if (level === 2) {
+              const isOpenerJump = prevBids.length === 1 && prevBids[0].level === 1;
+              const expected = isOpenerJump ? 18.5 : 11.5;
+              logL -= Math.abs(hcp - expected) * 0.35;
+            } else if (level === 3) {
+              if (hcp < 10) logL -= (10 - hcp) * 0.45;
+            } else if (level === 4) {
+              if (hcp < 15) logL -= (15 - hcp) * 0.55;
+            } else if (level === 6) {
+              if (hcp < 16) logL -= (16 - hcp) * 0.65;
+            } else if (level >= 7) {
+              if (hcp < 18) logL -= (18 - hcp) * 0.7;
+            }
+            if (minSuit === 0) logL -= 1.2;
+          }
         }
 
         bidsBySeat[seat].push(call);
@@ -224,6 +301,85 @@
         passes = 0;
       }
       if ((!highest && passes >= 4) || (highest && passes >= 3)) break;
+    }
+
+    // Combined partnership HCP prior for constructive final contracts
+    if (highest) {
+      const declSide = highest.seat % 2;
+      const partnerA = declSide;
+      const partnerB = declSide + 2;
+      const sideBids = bidsBySeat[partnerA].length + bidsBySeat[partnerB].length;
+      const isPurePreempt = sideBids === 1 && highest.level >= 3 && highest.denomination < 4;
+      const combinedHcp = metrics[partnerA].hcp + metrics[partnerB].hcp;
+      if (highest.denomination === 4) {
+        if (highest.level >= 7 && combinedHcp < 36) logL -= (36 - combinedHcp) * 0.85;
+        else if (highest.level === 6 && combinedHcp < 32) logL -= (32 - combinedHcp) * 0.85;
+        else if (highest.level === 3 && combinedHcp < 24) logL -= (24 - combinedHcp) * 0.55;
+        else if (highest.level === 2 && combinedHcp < 21) logL -= (21 - combinedHcp) * 0.35;
+      } else if (!isPurePreempt) {
+        if (highest.level >= 7 && combinedHcp < 33) logL -= (33 - combinedHcp) * 0.75;
+        else if (highest.level === 6 && combinedHcp < 29) logL -= (29 - combinedHcp) * 0.65;
+        else if (highest.level === 5 && combinedHcp < 24) logL -= (24 - combinedHcp) * 0.4;
+        else if (highest.level === 4 && combinedHcp < 22) logL -= (22 - combinedHcp) * 0.4;
+      }
+    }
+    return logL;
+  }
+
+  function playLogLikelihood(fullWorld, context) {
+    if (!context.contract || context.contract.denomination !== 4) return 0;
+    const history = context.trickHistory || [];
+    const currentTrick = context.trick || [];
+    const firstTrick = history.length ? history[0].cards : currentTrick;
+    if (!firstTrick?.length) return 0;
+
+    let logL = 0;
+    const t1Lead = firstTrick[0];
+    const leader = t1Lead.seat;
+    const suit = cardSuit(t1Lead.card);
+    const rank = cardRank(t1Lead.card);
+    const suitRanks = (fullWorld[leader] || [])
+      .filter((card) => cardSuit(card) === suit)
+      .map((card) => cardRank(card));
+    const has = (targetRank) => suitRanks.includes(targetRank);
+
+    // NT opening honor-lead inference
+    if (rank === 12) {
+      if (has(13)) logL -= 2.4;
+      if (has(11)) logL += 0.9;
+      else logL -= 0.8;
+      if (has(14) && !has(11)) logL -= 1.4;
+    } else if (rank === 11) {
+      if (has(12)) logL -= 2.2;
+      if (has(10)) logL += 0.7;
+    } else if (rank === 13) {
+      if (has(12)) logL += 1.0;
+      else if (has(14)) logL += 0.7;
+      else logL -= 1.2;
+    } else if (rank === 14) {
+      if (has(13)) logL += 1.0;
+      else if (suitRanks.length < 5) logL -= 0.8;
+    }
+
+    // Trick-2 same-suit honor continuation (e.g., Q then J strongly denies A)
+    const secondTrick = history.length >= 2
+      ? history[1].cards
+      : (history.length === 1 ? currentTrick : null);
+    if (secondTrick?.length) {
+      const t2Lead = secondTrick[0];
+      if (t2Lead.seat === leader && cardSuit(t2Lead.card) === suit) {
+        const rank2 = cardRank(t2Lead.card);
+        if (rank === 12 && rank2 === 11) {
+          if (has(14)) logL -= 3.2;
+          if (has(10)) logL += 1.0;
+          if (suitRanks.length >= 4) logL += 0.8;
+          else logL -= 1.0;
+        } else if (rank === 13 && rank2 === 12) {
+          if (has(14) && !has(11)) logL -= 1.4;
+          if (has(11)) logL += 0.8;
+          if (suitRanks.length >= 4) logL += 0.6;
+        }
+      }
     }
     return logL;
   }
@@ -302,14 +458,17 @@
       if (enumerated.length) return enumerated.map((world) => ({ world, exact: true }));
     }
 
-    const target = clamp(Math.round(options.samples || 8), 1, 32);
+    const target = clamp(Math.round(options.samples || 12), 1, 32);
     const playedBySeat = context.phase === "play" ? playedCardsBySeat(context) : null;
     const hasAuction = (context.auctionLog || []).some((call) => ["bid", "pass", "double", "redouble"].includes(call.type));
     const seen = new Set();
 
     if (hasAuction) {
-      const poolGoal = Math.min(360, Math.max(120, target * 24));
-      const maxAttempts = poolGoal * 4 + 200;
+      const highContract = (context.contract?.level ?? 0) >= 5;
+      const poolGoal = highContract
+        ? Math.min(1800, Math.max(600, target * 120))
+        : Math.min(900, Math.max(240, target * 60));
+      const maxAttempts = poolGoal * 4 + 300;
       const candidates = [];
       for (let attempt = 0; attempt < maxAttempts && candidates.length < poolGoal; attempt += 1) {
         const pool = shuffled(deck, random);
@@ -326,7 +485,8 @@
         const fullWorld = playedBySeat
           ? world.map((hand, seat) => [...hand, ...playedBySeat[seat]])
           : world;
-        const logL = auctionLogLikelihood(fullWorld, context);
+        const logL = auctionLogLikelihood(fullWorld, context)
+          + (context.phase === "play" ? playLogLikelihood(fullWorld, context) : 0);
         candidates.push({ world, logL, exact: false });
       }
       if (candidates.length) {
@@ -493,13 +653,14 @@
     const minor = contract.denomination <= 1;
     const nt = contract.denomination === 4;
     const trickScore = nt ? 40 + (contract.level - 1) * 30 : (minor ? 20 : 30) * contract.level;
-    let score = trickScore + (trickScore >= 100 ? 300 : 50);
-    if (contract.level === 6) score += 500;
-    if (contract.level === 7) score += 1000;
+    const contractPoints = trickScore * (doubled === 2 ? 4 : doubled === 1 ? 2 : 1);
+    let score = contractPoints + (contractPoints >= 100 ? (vulnerable ? 500 : 300) : 50);
+    if (contract.level === 6) score += vulnerable ? 750 : 500;
+    if (contract.level === 7) score += vulnerable ? 1500 : 1000;
     if (doubled) score += doubled === 2 ? 100 : 50;
     const overtricks = tricks - target;
     if (overtricks) {
-      const unit = doubled ? (doubled === 2 ? 200 : 100) : (minor ? 20 : 30);
+      const unit = doubled ? (vulnerable ? 200 : 100) * doubled : (minor ? 20 : 30);
       score += overtricks * unit;
     }
     return score;
@@ -612,7 +773,15 @@
 
   function normalizeScores(candidates) {
     const values = candidates.map((candidate) => Number(candidate.score) || 0);
+    if (!values.length) return [];
+    const minimum = Math.min(...values);
     const maximum = Math.max(...values);
+    // BEN outputs are already post-softmax probabilities in [0, 1]; normalizing
+    // directly avoids double-softmax flattening a 6:1 neural preference into ~1.4:1.
+    if (minimum >= 0 && maximum <= 1.001) {
+      const total = values.reduce((sum, value) => sum + value, 0);
+      if (total > 0) return values.map((value) => value / total);
+    }
     const exponentials = values.map((value) => Math.exp(value - maximum));
     const total = exponentials.reduce((sum, value) => sum + value, 0) || 1;
     return exponentials.map((value) => value / total);
@@ -629,7 +798,7 @@
 
   function combineCandidates(candidates, options) {
     const neural = normalizeScores(candidates);
-    const weight = options.search ? clamp(Number(options.searchWeight ?? 0.8), 0, 1) : 0;
+    const weight = options.search ? clamp(Number(options.searchWeight ?? 0.78), 0, 1) : 0;
     return candidates.map((candidate, index) => ({
       ...candidate,
       neuralScore: Number(candidate.score) || 0,
@@ -641,21 +810,65 @@
     })).sort((left, right) => right.score - left.score || right.neuralScore - left.neuralScore || 0);
   }
 
+  function isSideVulnerable(vulnerability, side) {
+    if (!vulnerability) return false;
+    if (Array.isArray(vulnerability)) return Boolean(vulnerability[side % 2]);
+    if (typeof vulnerability === "string") {
+      const normalized = vulnerability.trim().toUpperCase();
+      if (normalized === "BOTH" || normalized === "ALL") return true;
+      return side % 2 === 0 ? normalized === "NS" : normalized === "EW";
+    }
+    return Boolean(side % 2 === 0 ? vulnerability.ns : vulnerability.ew);
+  }
+
+  function selectDistinctCandidates(ranked, limit, context) {
+    if (!ranked?.length) return [];
+    const knownGone = new Set([
+      ...publicPlayedCards(context),
+      ...(context.visibleHands?.[context.seat] || []),
+    ]);
+    const areEquivalent = (a, b) => {
+      if (cardSuit(a.card) !== cardSuit(b.card)) return false;
+      const r1 = Math.min(cardRank(a.card), cardRank(b.card));
+      const r2 = Math.max(cardRank(a.card), cardRank(b.card));
+      // Same BEN low-pip bucket (2..7) with identical neural score
+      if (r2 <= 7 && Math.abs((Number(a.score) || 0) - (Number(b.score) || 0)) < 1e-6) {
+        return true;
+      }
+      // Touching cards in hand with no unseen card strictly between them
+      const suit = cardSuit(a.card);
+      for (let r = r1 + 1; r < r2; r += 1) {
+        if (!knownGone.has(suit * 13 + (r - 2))) return false;
+      }
+      return true;
+    };
+
+    const chosen = [];
+    for (const candidate of ranked) {
+      if (chosen.length >= limit) break;
+      if (chosen.some((existing) => areEquivalent(existing, candidate))) continue;
+      chosen.push(candidate);
+    }
+    return chosen.length ? chosen : ranked.slice(0, limit);
+  }
+
   async function evaluatePlay(request, dds, deadline) {
     const { context, options } = request;
     const started = performance.now();
     const random = mulberry32(request.seed ?? hashString(JSON.stringify(context)));
     const samples = sampleWorlds({ ...context, phase: "play" }, options, random);
-    const candidates = request.candidates.slice(0, clamp(options.candidateCount || 4, 1, 12));
+    const candidates = selectDistinctCandidates(
+      request.candidates,
+      clamp(options.candidateCount || 6, 1, 12),
+      context,
+    );
     const values = candidates.map(() => ({
       dds: [], ddsW: [], pimc: [], pimcW: [],
       ddsMake: [], pimcMake: [], ddsScore: [], pimcScore: [],
     }));
     const target = context.contract.level + 6;
     const actorDeclarerSide = context.seat % 2 === context.declarer % 2;
-    const declarerVul = Boolean(
-      context.declarer % 2 === 0 ? context.vulnerability?.ns : context.vulnerability?.ew,
-    );
+    const declarerVul = isSideVulnerable(context.vulnerability, context.declarer);
     const futureTricks = 13 - (context.trickHistory || []).length;
     let ddsSolves = 0;
     let pimcPlayouts = 0;
@@ -724,7 +937,7 @@
     }
 
     const pimcWeight = options.dds && options.pimc ? clamp(Number(options.pimcWeight ?? 0.25), 0, 1) : 1;
-    const evaluated = candidates.map((candidate, index) => {
+    const rawEvaluated = candidates.map((candidate, index) => {
       const value = values[index];
       const ddsTricks = weightedMean(value.dds, value.ddsW);
       const pimcTricks = weightedMean(value.pimc, value.pimcW);
@@ -745,7 +958,26 @@
         ddsTricks,
         pimcTricks,
         makeProbability,
-        searchScore: searchUtility(actorScore, goalProbability, actorTricks),
+        actorScore,
+        actorTricks,
+        goalProbability,
+      };
+    });
+    const validScored = rawEvaluated.filter((item) => item.actorScore != null);
+    const bestScore = validScored.length ? Math.max(...validScored.map((item) => item.actorScore)) : 0;
+    const bestTricks = validScored.length ? Math.max(...validScored.map((item) => item.actorTricks)) : 0;
+    const bestGoal = validScored.length ? Math.max(...validScored.map((item) => item.goalProbability)) : 0;
+    const evaluated = rawEvaluated.map((item) => {
+      if (item.actorScore == null) return item;
+      const scoreGap = Math.max(0, bestScore - item.actorScore);
+      const trickGap = Math.max(0, bestTricks - item.actorTricks);
+      const goalGap = Math.max(0, bestGoal - item.goalProbability);
+      const scoreComponent = Math.exp(-scoreGap / 200);
+      const trickComponent = Math.exp(-trickGap * 1.1);
+      const goalComponent = clamp(1 - goalGap * 1.2, 0, 1);
+      return {
+        ...item,
+        searchScore: clamp(0.60 * scoreComponent + 0.25 * trickComponent + 0.15 * goalComponent, 0, 1),
       };
     });
 
@@ -854,9 +1086,9 @@
 
   async function evaluateDecision(request, dds) {
     const options = {
-      samples: 8,
+      samples: 20,
       candidateCount: request.phase === "bid" ? 3 : 6,
-      searchWeight: 0.85,
+      searchWeight: 0.78,
       pimcWeight: 0.1,
       playouts: 1,
       maxExactWorlds: 512,

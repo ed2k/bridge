@@ -94,19 +94,11 @@ function trickWinner(trick, trump) {
 }
 
 function undertrickPenalty(count, doubled, vulnerable = false) {
-  if (doubled === 0) return count * 50;
-  if (doubled === 1) {
-    const base =
-      100 +
-      Math.min(2, Math.max(0, count - 1)) * 200 +
-      Math.max(0, count - 3) * 300;
-    return base + (vulnerable ? count * 50 : 0);
-  }
-  const base =
-    200 +
-    Math.min(2, Math.max(0, count - 1)) * 400 +
-    Math.max(0, count - 3) * 500;
-  return base + (vulnerable ? count * 100 : 0);
+  if (doubled === 0) return count * (vulnerable ? 100 : 50);
+  const doubledPenalty = vulnerable
+    ? 200 + Math.max(0, count - 1) * 300
+    : 100 + Math.min(2, Math.max(0, count - 1)) * 200 + Math.max(0, count - 3) * 300;
+  return doubled === 2 ? doubledPenalty * 2 : doubledPenalty;
 }
 
 export function scoreContract(contract, doubled, declarerTricks, vulnerable = false) {
@@ -134,10 +126,16 @@ export function scoreContract(contract, doubled, declarerTricks, vulnerable = fa
     ? 40 + (contract.level - 1) * 30
     : oddTrickValue * contract.level;
   const contractPoints = trickPoints * multiplier;
-  const overtrickPoints = difference * oddTrickValue * multiplier;
-  const gameBonus = contractPoints >= 100 ? 300 : 50;
+  const overtrickPoints = doubled === 0
+    ? difference * oddTrickValue
+    : difference * (vulnerable ? 200 : 100) * doubled;
+  const gameBonus = contractPoints >= 100 ? (vulnerable ? 500 : 300) : 50;
   const insultBonus = doubled === 1 ? 50 : doubled === 2 ? 100 : 0;
-  const slamBonus = contract.level === 6 ? 500 : contract.level === 7 ? 1000 : 0;
+  const slamBonus = contract.level === 6
+    ? (vulnerable ? 750 : 500)
+    : contract.level === 7
+      ? (vulnerable ? 1500 : 1000)
+      : 0;
   const score = contractPoints + overtrickPoints + gameBonus + insultBonus + slamBonus;
 
   return {
