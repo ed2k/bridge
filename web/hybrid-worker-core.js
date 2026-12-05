@@ -402,7 +402,7 @@
     const highest = [...calls].reverse().find((call) => call.type === "bid") || null;
     const legal = legalBidIds(auctionLog);
     if (!highest) {
-      if (hcp >= 15 && hcp <= 17 && Math.max(...shape) <= 5 && shape[4] <= 2) return actionForBidId(9);
+      if (hcp >= 15 && hcp <= 17 && Math.max(...shape) <= 5 && Math.min(...shape) >= 2) return actionForBidId(9);
       if (hcp >= 12) {
         const major = shape[3] >= 5 ? 3 : shape[2] >= 5 ? 2 : -1;
         if (major >= 0) return actionForBidId(5 + major);
@@ -509,7 +509,7 @@
           const scores = await dds.solvePlays({
             pbn,
             trump: DENOMINATION_TO_DDS[context.contract.denomination],
-            first: context.trick?.[0]?.seat ?? (context.declarer + 1) % 4,
+            first: context.trick?.[0]?.seat ?? context.seat,
             trick: context.trick || [],
           }, ddsTimeBudget(deadline));
           ddsSolves += 1;

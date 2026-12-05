@@ -62,7 +62,13 @@ The bot automatically cascades through four decision tiers so play never stalls:
 - **Double Dummy Solver (DDS) in WebAssembly**: Runs a single-threaded Emscripten build of `dds-bridge/dds` inside a dedicated nested Web Worker (`dds-worker.js`) with PBN conversion, current-trick encoding, and an LRU-style solve cache (`DDSBridge`).
 - **Bounded budgets & PIMC fallback**: Supports configurable sample count, candidate count, time budget, search weight, PIMC mix weight, and playouts per world. If a DDS call times out or is disabled, search degrades cleanly to constrained PIMC rollouts.
 
-### 4. Local Server (`server.js`, `package.json`)
+### 4. Opponent Team Remote Bot (Brill Seat Robot API) (`web/seat-api.js`, `server.js`)
+- **Team selection**: The **Opponent team (East–West)** panel lets you switch East and West between **Our bot (Local)** and any **Remote Seat API** server conforming to the [Brill Seat Robot API](https://brill.aalborgdata.dk/seat-api.html) while North–South continues using your local controls and bot.
+- **Full Seat Robot API contract**: Implements `GET /` capability probing (`engine`, `version`, `build`, `playsSystems`, `readsSystems`, `cardings`, `defaults`), `GET /bid`, `GET /lead`, `GET /play`, original 13-card `S.H.D.C` hand formatting, 2-character auction (`ctx`) and play (`played`) encodings, opponents-only `meanings` alerts/explanations, the declarer/dummy convention when East–West declares, `IMP`/`MP` scoring selection, and best-effort board-over notifications.
+- **Automatic fallback**: Any network error, timeout, or illegal move from a remote API is logged in the Bot Thinking Log and falls back seamlessly to the local bot so play never stalls.
+- **Server proxy & optional token**: `server.js` provides `/api/remote-bot/*` with strict HTTPS/allowlist/public-IP validation and optional server-side `REMOTE_SEAT_API_TOKEN` injection (via `.env.example`), while other user-entered CORS-enabled Seat API servers are called directly from the browser per the Seat API specification.
+
+### 5. Local Server (`server.js`, `package.json`)
 - Serves the static `web/` directory on `0.0.0.0:3000`.
 - Maps `/assets/ort` to `node_modules/onnxruntime-web/dist` so `ort-wasm-simd-threaded.wasm` and its matching `.mjs` runtime modules are always served cleanly alongside `web/assets/`.
 - Sets explicit MIME types for `.wasm` (`application/wasm`), `.js`/`.mjs` (`application/javascript; charset=utf-8`), and `.onnx` (`application/octet-stream`).

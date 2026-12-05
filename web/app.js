@@ -17,16 +17,82 @@ import {
   rankLabel,
 } from "./game.js";
 import { BridgeBot } from "./bot.js";
+import { DEFAULT_SEAT_API_URL, RemoteSeatBot, validateSeatApiBaseUrl } from "./seat-api.js";
 import { actionForBidId, bidIdForAction } from "./ben_features.js";
 
 const $ = (selector) => document.querySelector(selector);
 const $$ = (selector) => [...document.querySelectorAll(selector)];
+
+const OPPONENT_STORAGE_KEY = "bridgeRoom.opponentConfig.v1";
+const BIDDING_SYSTEM_STORAGE_KEY = "bridgeRoom.biddingSystem.v1";
+
+function loadSavedBiddingSystem() {
+  try {
+    const raw = window.localStorage?.getItem(BIDDING_SYSTEM_STORAGE_KEY);
+    if (raw === "ben_hybrid" || raw === "brill_jps_diff") return raw;
+  } catch {
+    // Ignore storage errors
+  }
+  return "brill_jps_diff";
+}
+
+function saveBiddingSystem(system) {
+  try {
+    window.localStorage?.setItem(BIDDING_SYSTEM_STORAGE_KEY, system);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function escapeHTML(value) {
+  return String(value ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+function loadSavedOpponentConfig() {
+  try {
+    const raw = window.localStorage?.getItem(OPPONENT_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveOpponentConfig() {
+  try {
+    window.localStorage?.setItem(
+      OPPONENT_STORAGE_KEY,
+      JSON.stringify({
+        mode: remoteBot.mode,
+        baseUrl: remoteBot.baseUrl,
+        matchtype: remoteBot.matchtype,
+      }),
+    );
+  } catch {
+    // Ignore storage quota / privacy mode errors
+  }
+}
 
 const game = new BridgeGame();
 const bot = new BridgeBot({
   onStatus: (_status, detail) => {
     renderEngine();
     renderHybridStatus(detail);
+    renderBiddingSystemControls();
+  },
+  onDecision: (decision) => recordBotDecision(decision),
+});
+const remoteBot = new RemoteSeatBot({
+  onStatus: () => {
+    renderOpponentControls();
+    renderSeat(EAST, "seat-east");
+    renderSeat(WEST, "seat-west");
   },
   onDecision: (decision) => recordBotDecision(decision),
 });
@@ -41,6 +107,9 @@ let botDecisions = [];
 let southAutoPlay = false;
 let scoredDeal = null;
 let resultShownDeal = null;
+let remoteUsedOnDeal = false;
+let boardOverNotifiedDeal = null;
+let remotePausedError = null;
 let booted = false;
 
 function secureRandom() {
@@ -92,10 +161,12 @@ function renderSeat(seat, id) {
   element.classList.toggle("is-active", isActive);
   element.setAttribute("aria-current", isActive ? "true" : "false");
 
-  let roleText = seat === NORTH ? "Partner" : "Opponent";
+  const isOpponent = seat === EAST || seat === WEST;
+  const remoteTag = isOpponent && remoteBot.mode === "remote" ? ` · ${remoteBot.capabilities?.engine || "Remote"}` : "";
+  let roleText = seat === NORTH ? "Partner" : `Opponent${remoteTag}`;
   if (game.phase === "playing" || game.phase === "complete") {
-    if (seat === game.declarer) roleText = "Declarer";
-    if (seat === game.dummy) roleText = seat === NORTH && game.userIsDeclarer ? "Dummy · your control" : "Dummy";
+    if (seat === game.declarer) roleText = `Declarer${remoteTag}`;
+    if (seat === game.dummy) roleText = seat === NORTH && game.userIsDeclarer ? "Dummy · your control" : `Dummy${remoteTag}`;
   }
   role.textContent = roleText;
   $(`#${SEATS[seat].toLowerCase()}-hand`).innerHTML = miniHandHTML(game.hands[seat].length);
@@ -141,8 +212,8 @@ function renderCenter() {
     plaqueMain.textContent = formatContract(game.contract, game.doubled);
     plaqueSub.textContent = game.trickClosed
       ? `${SEATS[game.lastTrick.winner]} wins the trick`
-      : southAutoPlay && game.currentPlayer === SOUTH
-        ? "South plays automatically"
+      : southAutoPlay && game.userControls(game.currentPlayer)
+        ? `${SEATS[game.currentPlayer]} plays automatically`
         : game.trick.length === 0
           ? `${SEATS[game.currentPlayer]} leads`
           : `${SEATS[game.currentPlayer]} to play`;
@@ -165,9 +236,12 @@ function renderCenter() {
   }).join("");
   $("#trick-area").innerHTML = slots + cards;
 
-  banner.classList.remove("is-thinking");
+  banner.classList.remove("is-thinking", "is-error");
   if (!booted) {
     banner.textContent = "Loading bridge engine…";
+  } else if (remotePausedError) {
+    banner.classList.add("is-error");
+    banner.textContent = `${SEATS[remotePausedError.seat]} remote API error — paused (see log)`;
   } else if (thinkingSeat !== null) {
     banner.classList.add("is-thinking");
     banner.textContent = `${SEATS[thinkingSeat]} is evaluating…`;
@@ -183,7 +257,7 @@ function renderCenter() {
         ? "South plays automatically"
         : game.trick.length === 0 ? "Your lead" : `Your turn${game.trick.length ? ` · ${DENOMINATIONS[cardSuit(game.trick[0].card)]} led` : ""}`;
     } else if (game.userControls(game.currentPlayer)) {
-      banner.textContent = "North dummy · your move";
+      banner.textContent = southAutoPlay ? "North dummy · auto-play" : "North dummy · your move";
     } else {
       banner.textContent = `${SEATS[game.currentPlayer]} to play`;
     }
@@ -211,7 +285,7 @@ function renderHands() {
   $("#dummy-zone").hidden = !showDummy;
   if (showDummy) {
     const northLegal = new Set(game.legalCards(NORTH));
-    const northActive = !game.trickClosed && game.currentPlayer === NORTH;
+    const northActive = !game.trickClosed && game.currentPlayer === NORTH && !southAutoPlay;
     $("#dummy-hand").innerHTML = game.hands[NORTH].map((card) => {
       const playable = northActive && northLegal.has(card);
       const illegal = northActive && !playable;
@@ -224,6 +298,8 @@ function renderHands() {
   const hint = $("#hand-hint");
   if (!booted) {
     hint.textContent = "Your cards will appear when the deal is ready.";
+  } else if (remotePausedError) {
+    hint.textContent = `Paused on ${SEATS[remotePausedError.seat]}: remote Seat API failed. Check the Bot thinking log, then click Retry remote move or switch to Our bot (Local).`;
   } else if (game.phase === "bidding") {
     hint.textContent = game.currentPlayer === SOUTH
       ? southAutoPlay ? "South is bidding automatically. Turn off auto-play to take over." : "Choose your bid in the contract panel."
@@ -240,7 +316,9 @@ function renderHands() {
       ? `Follow ${DENOMINATIONS[leadSuit].toLowerCase()} — select a highlighted card.`
       : "Select any highlighted card to play.";
   } else if (game.phase === "playing" && game.userControls(game.currentPlayer)) {
-    hint.textContent = "You are playing North's dummy hand. Select a highlighted card above.";
+    hint.textContent = southAutoPlay
+      ? "North dummy is playing automatically. Turn off auto-play to take over."
+      : "You are playing North's dummy hand. Select a highlighted card above.";
   } else if (game.phase === "playing") {
     hint.textContent = `${SEATS[game.currentPlayer]} is choosing a card.`;
   } else if (game.phase === "complete") {
@@ -254,11 +332,11 @@ function renderAutoPlay() {
   const button = $("#auto-play-south");
   button.classList.toggle("is-active", southAutoPlay);
   button.setAttribute("aria-pressed", String(southAutoPlay));
-  button.disabled = !booted;
-  button.textContent = southAutoPlay ? "Stop South auto-play" : "Auto play South";
+  button.disabled = false;
+  button.textContent = southAutoPlay ? "Stop auto-play" : "Auto play South";
   button.title = southAutoPlay
-    ? "Return South to manual control; the North dummy stays manual"
-    : "Let BEN bid and play South automatically; the North dummy stays manual";
+    ? "Return South (and North dummy when declaring) to manual control"
+    : "Let your local bot bid and play South (and North dummy when declaring) automatically";
   $(".south-marker span").textContent = southAutoPlay ? "Auto" : "You";
 }
 
@@ -295,7 +373,9 @@ function renderBiddingControls() {
   $("#redouble-bid").disabled = southAutoPlay || !game.canRedouble();
 
   const note = $("#control-note");
-  if (game.currentPlayer === SOUTH) {
+  if (remotePausedError && game.phase === "bidding") {
+    note.textContent = `Paused on ${SEATS[remotePausedError.seat]} because the remote Seat API failed. Inspect the Bot thinking log and click Retry remote move.`;
+  } else if (game.currentPlayer === SOUTH) {
     note.textContent = southAutoPlay
       ? "South is bidding automatically. Turn off auto-play to take over."
       : "Your turn. Choose a higher bid, pass, or use a legal double.";
@@ -315,8 +395,8 @@ function renderBiddingControls() {
     $("#leader-value").textContent = SEATS[game.leader];
     $("#play-control-note").textContent = southAutoPlay
       ? game.userIsDeclarer
-        ? "South plays automatically. You still control the North dummy."
-        : "South plays automatically; North and both opponents are automated."
+        ? "Auto-play is active for South and the North dummy."
+        : "Auto-play is active for all four seats."
       : game.userIsDeclarer
         ? "Your side declared. You control South and the North dummy."
         : "The opponents declared. Play South; North and both opponents are automated.";
@@ -328,7 +408,10 @@ function renderLog() {
   $("#event-log").innerHTML = events.length
     ? events.map((event) => {
         const seat = event.seat === null ? "—" : SEATS[event.seat][0];
-        return `<li data-type="${event.type}"><span class="log-seat">${seat}</span><span class="log-text">${event.text}</span></li>`;
+        const alertNote = event.alert || event.explanation
+          ? `<span class="log-alert">${event.alert ? "*" : ""}${event.explanation ? ` ${escapeHTML(event.explanation)}` : ""}</span>`
+          : "";
+        return `<li data-type="${escapeHTML(event.type)}"><span class="log-seat">${escapeHTML(seat)}</span><span class="log-text">${escapeHTML(event.text)}${alertNote}</span></li>`;
       }).join("")
     : '<li data-type="end"><span class="log-seat">—</span><span class="log-text">The table is ready.</span></li>';
   const log = $("#event-log");
@@ -342,16 +425,50 @@ function botBidLabel(action) {
 }
 
 function botCandidateKey(decision, candidate) {
-  return decision.phase === "bid" ? candidate.id : candidate.card;
+  if (decision.phase === "bid") {
+    if (candidate.id != null) return candidate.id;
+    if (candidate.action) return bidIdForAction(candidate.action);
+    return candidate.label;
+  }
+  return candidate.card;
 }
 
 function botCandidateLabel(decision, candidate) {
-  if (decision.phase === "bid") return botBidLabel(actionForBidId(candidate.id));
+  if (decision.phase === "bid") {
+    if (candidate.id != null) return botBidLabel(actionForBidId(candidate.id));
+    if (candidate.action) return botBidLabel(candidate.action);
+    return candidate.label || "—";
+  }
   return cardLabel(candidate.card);
 }
 
 function botSelectedLabel(decision) {
+  if (decision.failed || decision.selected == null) {
+    return decision.selectedLabel || "ERROR";
+  }
   return decision.phase === "bid" ? botBidLabel(decision.selected) : cardLabel(decision.selected);
+}
+
+function formatDebugBlock(debug) {
+  if (!debug || typeof debug !== "object") return "";
+  const lines = [];
+  const statusText = debug.httpStatus != null ? `HTTP ${debug.httpStatus}` : "Network / CORS / Validation";
+  const transportText = debug.transport || "unknown";
+  const durationText = debug.durationMs != null ? ` | ${debug.durationMs} ms` : "";
+  lines.push(`Transport: ${transportText} | Status: ${statusText}${durationText}`);
+  if (debug.requestUrl) {
+    lines.push(`Request: ${debug.method || "GET"} ${debug.requestUrl}`);
+  }
+  if (debug.proxyPath) {
+    lines.push(`Proxy: GET ${debug.proxyPath}`);
+  }
+  if (debug.contentType) {
+    lines.push(`Content-Type: ${debug.contentType}`);
+  }
+  if (debug.responseBody) {
+    lines.push(`Response: ${debug.responseBody}`);
+  }
+  return lines.join("\n");
 }
 
 function botScoreLabel(score) {
@@ -379,38 +496,63 @@ function renderBotLog() {
   }
 
   log.innerHTML = botDecisions.map((decision) => {
-    const seat = SEATS[decision.seat]?.[0] ?? "—";
-    const stage = decision.stage === "opening-lead"
-      ? "Opening lead"
-      : decision.phase === "bid" ? "Auction" : "Card play";
+    const seat = decision.seat != null && SEATS[decision.seat] ? SEATS[decision.seat][0] : "—";
+    const stage = decision.stage === "connect"
+      ? "Connect (GET /)"
+      : decision.stage === "opening-lead"
+        ? "Opening lead"
+        : decision.phase === "bid" ? "Auction" : "Card play";
     const model = decision.auxiliaryModel
       ? `${decision.model} + ${decision.auxiliaryModel}`
       : decision.model;
     const candidates = decision.candidates?.length
       ? `<div class="bot-candidates"><span class="bot-candidates-label">Top</span>${decision.candidates.map((candidate) => {
           const key = botCandidateKey(decision, candidate);
-          const selected = key === (decision.phase === "bid"
+          const selected = !decision.failed && key === (decision.phase === "bid"
             ? bidIdForAction(decision.selected)
             : decision.selected);
-          return `<span class="${selected ? "is-selected" : ""}">${botCandidateLabel(decision, candidate)} ${botScoreLabel(candidate.score)}</span>`;
+          const scoreText = candidate.score != null
+            ? decision.engine === "TDSL" ? ` p${candidate.score}` : ` ${botScoreLabel(candidate.score)}`
+            : "";
+          return `<span class="${selected ? "is-selected" : ""}">${escapeHTML(botCandidateLabel(decision, candidate))}${escapeHTML(scoreText)}</span>`;
         }).join("")}</div>`
       : "";
+    const explanation = decision.explanation || decision.alert
+      ? `<div class="bot-decision-note">${decision.alert ? "Alert: " : ""}${escapeHTML(decision.explanation || "Conventional call")}</div>`
+      : "";
     const error = decision.error
-      ? `<div class="bot-decision-error">Fallback: ${String(decision.error)}</div>`
+      ? `<div class="bot-decision-error">${decision.failed ? "Error" : "Fallback"}: ${escapeHTML(decision.error)}</div>`
       : "";
+    const debugText = decision.failed && decision.debug ? formatDebugBlock(decision.debug) : "";
+    const debugBlock = debugText
+      ? `<pre class="bot-debug-block">${escapeHTML(debugText)}</pre>`
+      : "";
+    const metaParts = [
+      `Deal ${String(decision.deal).padStart(2, "0")}`,
+      stage,
+    ];
+    if (decision.stage !== "connect" && decision.legalCount != null) {
+      metaParts.push(`${decision.legalCount} legal`);
+    }
+    if (decision.debug && !decision.failed) {
+      metaParts.push(`${decision.debug.transport}${decision.debug.httpStatus ? ` ${decision.debug.httpStatus}` : ""}`);
+    }
+    metaParts.push(`${decision.durationMs} ms`);
     const stats = decision.stats
-      ? `<div class="bot-search-stats">${decision.stats.worlds} worlds${decision.stats.exactWorlds ? " · exact" : ""} · DDS ${decision.stats.ddsSolves} · PIMC ${decision.stats.pimcPlayouts}${decision.stats.rollouts ? ` · auctions ${decision.stats.rollouts}` : ""}${decision.stats.cacheHits ? ` · cache ${decision.stats.cacheHits}` : ""}${decision.stats.errors ? ` · solver errors ${decision.stats.errors}` : ""}</div>`
+      ? `<div class="bot-search-stats">${escapeHTML(decision.stats.worlds)} worlds${decision.stats.exactWorlds ? " · exact" : ""} · DDS ${escapeHTML(decision.stats.ddsSolves)} · PIMC ${escapeHTML(decision.stats.pimcPlayouts)}${decision.stats.rollouts ? ` · auctions ${escapeHTML(decision.stats.rollouts)}` : ""}${decision.stats.cacheHits ? ` · cache ${escapeHTML(decision.stats.cacheHits)}` : ""}${decision.stats.errors ? ` · solver errors ${escapeHTML(decision.stats.errors)}` : ""}</div>`
       : "";
-    return `<li data-engine="${decision.engine.toLowerCase()}">
+    return `<li data-engine="${escapeHTML(String(decision.engine || "").toLowerCase())}" data-failed="${decision.failed ? "true" : "false"}">
       <div class="bot-decision-head">
-        <span class="log-seat">${seat}</span>
-        <strong>${botSelectedLabel(decision)}</strong>
-        <span class="bot-engine">${decision.engine} · ${model}</span>
+        <span class="log-seat">${escapeHTML(seat)}</span>
+        <strong>${escapeHTML(botSelectedLabel(decision))}</strong>
+        <span class="bot-engine">${escapeHTML(decision.engine)} · ${escapeHTML(model)}</span>
       </div>
-      <div class="bot-decision-meta">Deal ${String(decision.deal).padStart(2, "0")} · ${stage} · ${decision.legalCount} legal · ${decision.durationMs} ms</div>
+      <div class="bot-decision-meta">${escapeHTML(metaParts.join(" · "))}</div>
+      ${explanation}
       ${candidates}
       ${stats}
       ${error}
+      ${debugBlock}
     </li>`;
   }).join("");
   log.scrollTop = log.scrollHeight;
@@ -534,6 +676,219 @@ function applyHybridControls() {
   renderEngine();
 }
 
+function renderBiddingSystemControls() {
+  const tdslBtn = $("#bidding-system-tdsl");
+  const benBtn = $("#bidding-system-ben");
+  const badge = $("#bidding-system-badge");
+  const detail = $("#bidding-system-detail");
+  if (!tdslBtn || !benBtn || !badge || !detail) return;
+
+  const isTdsl = bot.biddingSystem === "brill_jps_diff";
+  tdslBtn.classList.toggle("is-selected", isTdsl);
+  tdslBtn.setAttribute("aria-pressed", String(isTdsl));
+  benBtn.classList.toggle("is-selected", !isTdsl);
+  benBtn.setAttribute("aria-pressed", String(!isTdsl));
+
+  badge.classList.remove("is-tdsl-ok", "is-remote-err");
+  if (!isTdsl) {
+    badge.textContent = "BEN / Hybrid";
+    detail.textContent = "Local bot bids with BEN neural candidates + Hybrid search.";
+    return;
+  }
+
+  if (bot.tdslStatus === "ready") {
+    const rules = bot.tdslDetail?.ruleCount ?? bot.tdsl.tree?.ruleCount ?? 0;
+    const nodes = bot.tdslDetail?.nodeCount ?? bot.tdsl.tree?.nodeCount ?? 0;
+    badge.textContent = "TDSL ready";
+    badge.classList.add("is-tdsl-ok");
+    detail.innerHTML = `Active: <strong>brill_jps_diff.tdsl</strong> (${rules} rules · ${nodes} nodes from <a href="https://github.com/ed2k/bid/blob/main/system/brill_jps_diff.tdsl" target="_blank" rel="noopener noreferrer">ed2k/bid</a>). Uncovered sequences fall through to BEN / Hybrid.`;
+  } else if (bot.tdslStatus === "error") {
+    badge.textContent = "TDSL error";
+    badge.classList.add("is-remote-err");
+    detail.textContent = `Could not load brill_jps_diff.tdsl (${bot.tdslDetail?.error?.message || "unknown error"}). Falling through to BEN / Hybrid.`;
+  } else {
+    badge.textContent = "Loading";
+    detail.innerHTML = `Loading <strong>brill_jps_diff.tdsl</strong> from <a href="https://github.com/ed2k/bid/blob/main/system/brill_jps_diff.tdsl" target="_blank" rel="noopener noreferrer">ed2k/bid</a>…`;
+  }
+}
+
+function setBiddingSystem(system) {
+  bot.setBiddingSystem(system);
+  saveBiddingSystem(bot.biddingSystem);
+  renderBiddingSystemControls();
+  renderEngine();
+}
+
+function populateSystemSelect(selectEl, wrapEl, optionsList, currentValue) {
+  if (!selectEl || !wrapEl) return false;
+  if (!Array.isArray(optionsList) || optionsList.length === 0) {
+    wrapEl.hidden = true;
+    selectEl.innerHTML = "";
+    return false;
+  }
+  wrapEl.hidden = false;
+  selectEl.innerHTML = "";
+  const defaultOpt = document.createElement("option");
+  defaultOpt.value = "";
+  defaultOpt.textContent = "Server default";
+  selectEl.appendChild(defaultOpt);
+  for (const name of optionsList) {
+    const opt = document.createElement("option");
+    opt.value = String(name);
+    opt.textContent = String(name);
+    selectEl.appendChild(opt);
+  }
+  selectEl.value = optionsList.includes(currentValue) ? currentValue : "";
+  return true;
+}
+
+function renderOpponentControls() {
+  const isRemote = remoteBot.mode === "remote";
+  const localBtn = $("#opponent-mode-local");
+  const remoteBtn = $("#opponent-mode-remote");
+  const configWrap = $("#remote-bot-config");
+  const badge = $("#opponent-status-badge");
+  const detail = $("#remote-bot-detail");
+  const testBtn = $("#remote-api-test");
+  const urlInput = $("#remote-api-url");
+  const matchSelect = $("#remote-matchtype");
+
+  if (!localBtn || !remoteBtn) return;
+
+  localBtn.classList.toggle("is-selected", !isRemote);
+  localBtn.setAttribute("aria-pressed", String(!isRemote));
+  remoteBtn.classList.toggle("is-selected", isRemote);
+  remoteBtn.setAttribute("aria-pressed", String(isRemote));
+  configWrap.hidden = !isRemote;
+
+  if (document.activeElement !== urlInput && urlInput.value !== remoteBot.baseUrl) {
+    urlInput.value = remoteBot.baseUrl;
+  }
+  matchSelect.value = remoteBot.matchtype;
+  testBtn.disabled = remoteBot.status === "checking";
+  testBtn.textContent = remoteBot.status === "checking" ? "Testing…" : "Connect";
+
+  badge.classList.remove("is-remote-ok", "is-remote-err");
+  if (!isRemote) {
+    badge.textContent = "Local";
+  } else if (remoteBot.status === "checking") {
+    badge.textContent = "Checking";
+  } else if (remoteBot.status === "ready") {
+    badge.textContent = "Remote";
+    badge.classList.add("is-remote-ok");
+  } else if (remoteBot.status === "error") {
+    badge.textContent = "Error";
+    badge.classList.add("is-remote-err");
+  } else {
+    badge.textContent = remoteBot.baseUrl ? "Ready to test" : "Unset";
+  }
+
+  const cap = remoteBot.capabilities || {};
+  const systemsGrid = $("#remote-systems-grid");
+  const hasOurSys = populateSystemSelect($("#remote-our-system"), $("#remote-our-system-wrap"), cap.playsSystems, remoteBot.ourSystem);
+  const hasTheirSys = populateSystemSelect($("#remote-their-system"), $("#remote-their-system-wrap"), cap.readsSystems, remoteBot.theirSystem);
+  const hasOurCard = populateSystemSelect($("#remote-our-carding"), $("#remote-our-carding-wrap"), cap.cardings, remoteBot.ourCarding);
+  const hasTheirCard = populateSystemSelect($("#remote-their-carding"), $("#remote-their-carding-wrap"), cap.cardings, remoteBot.theirCarding);
+  if (systemsGrid) {
+    systemsGrid.hidden = !(hasOurSys || hasTheirSys || hasOurCard || hasTheirCard);
+  }
+
+  const retryRow = $("#remote-retry-row");
+  if (retryRow) {
+    retryRow.hidden = !(isRemote && remotePausedError);
+  }
+
+  if (!isRemote) {
+    detail.textContent = "East and West use your local Hybrid / BEN engine.";
+  } else if (remoteBot.status === "checking") {
+    detail.textContent = `Probing ${remoteBot.baseUrl} (GET /)…`;
+  } else if (remoteBot.status === "ready") {
+    const parts = [remoteBot.engineLabel];
+    if (cap.build) parts.push(`build ${cap.build}`);
+    const check = validateSeatApiBaseUrl(remoteBot.baseUrl);
+    const via = check.ok && remoteBot.shouldUseProxy(check.parsed) ? "via server proxy" : "direct CORS";
+    detail.textContent = `Connected to ${parts.join(" · ")} (${via}). East & West require this Seat API (no auto-fallback on error).`;
+  } else if (remoteBot.status === "error") {
+    detail.textContent = `${remoteBot.error?.message || "Connection failed."} Play pauses on error without falling back — see Bot thinking log for full request/response details.`;
+  } else if (remoteBot.baseUrl) {
+    detail.textContent = "Click Connect to verify GET / capabilities, or play immediately. Errors pause the turn and are logged in full.";
+  } else {
+    detail.textContent = "Enter a Brill-compatible Seat Robot API URL (GET /, /bid, /lead, /play) and click Connect.";
+  }
+}
+
+async function connectRemoteBot() {
+  const url = $("#remote-api-url").value.trim();
+  remoteBot.configure({
+    mode: "remote",
+    baseUrl: url,
+    matchtype: $("#remote-matchtype").value,
+  });
+  saveOpponentConfig();
+  renderOpponentControls();
+  try {
+    await remoteBot.probe();
+    if (remotePausedError && booted) {
+      remotePausedError = null;
+      driveToken += 1;
+      render();
+      drive(driveToken);
+      return;
+    }
+  } catch (error) {
+    recordBotDecision({
+      phase: "probe",
+      stage: "connect",
+      seat: null,
+      engine: "Remote API",
+      model: remoteBot.engineLabel,
+      selected: null,
+      selectedLabel: "CONNECT ERR",
+      failed: true,
+      legalCount: 0,
+      durationMs: error?.debug?.durationMs ?? 1,
+      error: error?.message || "Connection failed.",
+      debug: error?.debug || null,
+    });
+  }
+  renderOpponentControls();
+  renderSeat(EAST, "seat-east");
+  renderSeat(WEST, "seat-west");
+}
+
+function retryRemoteTurn() {
+  if (!booted) return;
+  remotePausedError = null;
+  driveToken += 1;
+  render();
+  drive(driveToken);
+}
+
+function setOpponentMode(mode) {
+  if (remoteBot.mode === mode) {
+    renderOpponentControls();
+    return;
+  }
+  const wasPaused = Boolean(remotePausedError);
+  const restartOpponentTurn = wasPaused || thinkingSeat === EAST || thinkingSeat === WEST;
+  remotePausedError = null;
+  remoteBot.cancel();
+  if (restartOpponentTurn) {
+    bot.cancel();
+    driveToken += 1;
+    thinkingSeat = null;
+  }
+  remoteBot.configure({ mode });
+  saveOpponentConfig();
+  render();
+  if (mode === "remote" && !remoteBot.baseUrl) {
+    $("#remote-api-url")?.focus();
+  }
+  if (restartOpponentTurn && booted) {
+    drive(driveToken);
+  }
+}
+
 function updateResultDialog() {
   if (game.phase !== "complete" || !game.result) return;
   const result = game.result;
@@ -574,6 +929,8 @@ function render() {
   renderSession();
   renderPhases();
   renderEngine();
+  renderBiddingSystemControls();
+  renderOpponentControls();
   updateResultDialog();
 }
 
@@ -604,6 +961,34 @@ function addTrickEvent() {
   });
 }
 
+function isLegalBidAction(action, seat) {
+  if (!action) return false;
+  if (action.type === "pass") return true;
+  if (action.type === "double") return game.canDoubleForSeat(seat);
+  if (action.type === "redouble") return game.canRedoubleForSeat(seat);
+  if (action.type === "bid") return game.canBidForSeat(action.level, action.denomination, seat);
+  return false;
+}
+
+function maybeNotifyRemoteBoardOver() {
+  if (!remoteUsedOnDeal || !remoteBot.isActive) return;
+  if (game.phase !== "complete" && game.phase !== "passed") return;
+  if (boardOverNotifiedDeal === game.dealNumber) return;
+  boardOverNotifiedDeal = game.dealNumber;
+  const seat = game.declarer != null && game.declarer % 2 === 1 ? game.declarer : EAST;
+  remoteBot.notifyBoardOver({
+    seat,
+    dealer: game.dealer,
+    auctionLog: game.auctionLog,
+    initialHands: game.initialHands,
+    dummy: game.dummy,
+    trickHistory: game.trickHistory,
+    trick: game.trick,
+    dealNumber: game.dealNumber,
+    passedOut: game.phase === "passed",
+  });
+}
+
 async function drive(token) {
   while (token === driveToken) {
     if (game.phase === "bidding") {
@@ -619,10 +1004,12 @@ async function drive(token) {
 
       const seat = game.currentPlayer;
       const highest = game.highestBid;
-      const action = await bot.bid({
+      const useRemote = (seat === EAST || seat === WEST) && remoteBot.mode === "remote";
+      const bidContext = {
         cards: [...game.hands[seat]],
         seat,
         dealer: game.dealer,
+        dealNumber: game.dealNumber,
         auctionLog: game.auctionLog,
         legalBidIds: legalBidIds(),
         currentLevel: highest?.level || 0,
@@ -631,10 +1018,63 @@ async function drive(token) {
         currentBidder: highest?.seat ?? -1,
         partnerBid: highest ? seat % 2 === highest.seat % 2 : false,
         initialHands: game.initialHands.map((hand) => [...hand]),
-      });
+      };
+
+      let action = null;
+      if (useRemote) {
+        remoteUsedOnDeal = true;
+        const started = performance.now();
+        try {
+          const remoteResult = await remoteBot.bid(bidContext);
+          if (token !== driveToken || game.phase !== "bidding" || game.currentPlayer !== seat) return;
+          if (!isLegalBidAction(remoteResult.action, seat)) {
+            const illegalErr = new Error(
+              `Remote Seat API returned illegal bid "${botBidLabel(remoteResult.action)}" for ${SEATS[seat]}.`,
+            );
+            illegalErr.debug = {
+              ...(remoteResult.decision?.debug || {}),
+              responseBody: JSON.stringify({ bid: botBidLabel(remoteResult.action) }),
+            };
+            throw illegalErr;
+          }
+          action = remoteResult.action;
+          remotePausedError = null;
+          recordBotDecision(remoteResult.decision);
+        } catch (error) {
+          if (token !== driveToken || game.phase !== "bidding" || game.currentPlayer !== seat) return;
+          console.error("Remote Seat API bid failed (no auto-fallback).", error);
+          remoteBot.setStatus("error", error);
+          remotePausedError = {
+            seat,
+            phase: "bidding",
+            message: error?.message || "Remote Seat API bid failed.",
+          };
+          recordBotDecision({
+            phase: "bid",
+            stage: "auction",
+            seat,
+            engine: "Remote API",
+            model: remoteBot.engineLabel,
+            selected: null,
+            selectedLabel: "BID ERR",
+            failed: true,
+            legalCount: bidContext.legalBidIds.length,
+            durationMs: error?.debug?.durationMs ?? Math.max(1, Math.round(performance.now() - started)),
+            error: error?.message || "Remote Seat API bid failed.",
+            debug: error?.debug || null,
+          });
+          thinkingSeat = null;
+          render();
+          return;
+        }
+      } else {
+        action = await bot.bid(bidContext);
+      }
+
       if (token !== driveToken || game.phase !== "bidding" || game.currentPlayer !== seat) return;
       if (!game.bid(action)) game.bid({ type: "pass" });
       thinkingSeat = null;
+      if (game.phase === "passed") maybeNotifyRemoteBoardOver();
       render();
       continue;
     }
@@ -650,7 +1090,7 @@ async function drive(token) {
         continue;
       }
 
-      if (game.userControls(game.currentPlayer) && !(game.currentPlayer === SOUTH && southAutoPlay)) {
+      if (game.userControls(game.currentPlayer) && !southAutoPlay) {
         thinkingSeat = null;
         render();
         return;
@@ -663,10 +1103,13 @@ async function drive(token) {
 
       const seat = game.currentPlayer;
       const legal = game.legalCards(seat);
-      let cardId = await bot.play({
+      const useRemote = (seat === EAST || seat === WEST) && remoteBot.mode === "remote";
+      const playContext = {
         cards: [...game.hands[seat]],
+        legalCards: legal,
         seat,
         dealer: game.dealer,
+        dealNumber: game.dealNumber,
         auctionLog: game.auctionLog,
         contract: { ...game.contract },
         doubled: game.doubled,
@@ -680,18 +1123,73 @@ async function drive(token) {
         initialHands: game.initialHands.map((hand) => [...hand]),
         denomination: game.contract.denomination,
         winner: currentTrickWinner(),
-      });
+      };
+
+      let cardId = null;
+      if (useRemote) {
+        remoteUsedOnDeal = true;
+        const started = performance.now();
+        const isOpeningLead = game.trickHistory.length === 0 && game.trick.length === 0;
+        try {
+          const remoteResult = await remoteBot.play(playContext);
+          if (token !== driveToken || game.phase !== "playing" || game.trickClosed || game.currentPlayer !== seat) return;
+          if (!legal.includes(remoteResult.card)) {
+            const illegalErr = new Error(
+              `Remote Seat API returned illegal card "${cardLabel(remoteResult.card)}" for ${SEATS[seat]}.`,
+            );
+            illegalErr.debug = {
+              ...(remoteResult.decision?.debug || {}),
+              responseBody: JSON.stringify({ card: cardLabel(remoteResult.card) }),
+            };
+            throw illegalErr;
+          }
+          cardId = remoteResult.card;
+          remotePausedError = null;
+          recordBotDecision(remoteResult.decision);
+        } catch (error) {
+          if (token !== driveToken || game.phase !== "playing" || game.trickClosed || game.currentPlayer !== seat) return;
+          console.error("Remote Seat API play failed (no auto-fallback).", error);
+          remoteBot.setStatus("error", error);
+          remotePausedError = {
+            seat,
+            phase: "playing",
+            message: error?.message || "Remote Seat API play failed.",
+          };
+          recordBotDecision({
+            phase: "play",
+            stage: isOpeningLead ? "opening-lead" : "card-play",
+            seat,
+            engine: "Remote API",
+            model: remoteBot.engineLabel,
+            selected: null,
+            selectedLabel: isOpeningLead ? "LEAD ERR" : "PLAY ERR",
+            failed: true,
+            legalCount: legal.length,
+            durationMs: error?.debug?.durationMs ?? Math.max(1, Math.round(performance.now() - started)),
+            error: error?.message || "Remote Seat API play failed.",
+            debug: error?.debug || null,
+          });
+          thinkingSeat = null;
+          render();
+          return;
+        }
+      } else {
+        cardId = await bot.play(playContext);
+      }
+
       if (token !== driveToken || game.phase !== "playing" || game.trickClosed || game.currentPlayer !== seat) return;
       if (!legal.includes(cardId)) cardId = legal[0];
       game.play(cardId, seat);
       addPlayEvent(seat, cardId);
       addTrickEvent();
       thinkingSeat = null;
+      if (game.phase === "complete") maybeNotifyRemoteBoardOver();
       render();
       continue;
     }
 
     thinkingSeat = null;
+    maybeNotifyRemoteBoardOver();
     render();
     return;
   }
@@ -699,6 +1197,8 @@ async function drive(token) {
 
 function newDeal() {
   driveToken += 1;
+  bot.cancel();
+  remoteBot.cancel();
   game.startDeal();
   selectedLevel = 1;
   selectedDenomination = 0;
@@ -706,6 +1206,9 @@ function newDeal() {
   playEvents = [];
   scoredDeal = null;
   resultShownDeal = null;
+  remoteUsedOnDeal = false;
+  boardOverNotifiedDeal = null;
+  remotePausedError = null;
   booted = true;
   if ($("#result-dialog").open) $("#result-dialog").close();
   render();
@@ -715,10 +1218,34 @@ function newDeal() {
 function setSouthAutoPlay(enabled) {
   if (southAutoPlay === enabled) return;
   southAutoPlay = enabled;
-  driveToken += 1;
-  thinkingSeat = null;
+
+  const waitingOnUserSeat =
+    booted &&
+    thinkingSeat === null &&
+    ((game.phase === "bidding" && game.currentPlayer === SOUTH) ||
+      (game.phase === "playing" && !game.trickClosed && game.userControls(game.currentPlayer)));
+
+  const thinkingUserSeat =
+    thinkingSeat !== null &&
+    ((game.phase === "bidding" && thinkingSeat === SOUTH) ||
+      (game.phase === "playing" && game.userControls(thinkingSeat)));
+
+  if (enabled && waitingOnUserSeat) {
+    driveToken += 1;
+    render();
+    drive(driveToken);
+    return;
+  }
+
+  if (!enabled && thinkingUserSeat) {
+    bot.cancel();
+    driveToken += 1;
+    thinkingSeat = null;
+    render();
+    return;
+  }
+
   render();
-  drive(driveToken);
 }
 
 function userBid(action) {
@@ -729,7 +1256,7 @@ function userBid(action) {
 }
 
 function userPlay(cardId, seat) {
-  if ((seat === SOUTH && southAutoPlay) || !game.play(cardId, seat)) return;
+  if (southAutoPlay || !game.play(cardId, seat)) return;
   addPlayEvent(seat, cardId);
   addTrickEvent();
   thinkingSeat = null;
@@ -752,6 +1279,45 @@ function bindEvents() {
     input.addEventListener("change", applyHybridControls);
   });
   syncHybridControls();
+
+  $("#opponent-mode-local").addEventListener("click", () => setOpponentMode("local"));
+  $("#opponent-mode-remote").addEventListener("click", () => setOpponentMode("remote"));
+  $("#bidding-system-tdsl").addEventListener("click", () => setBiddingSystem("brill_jps_diff"));
+  $("#bidding-system-ben").addEventListener("click", () => setBiddingSystem("ben_hybrid"));
+  $("#remote-api-test").addEventListener("click", connectRemoteBot);
+  $("#remote-api-retry").addEventListener("click", retryRemoteTurn);
+  $("#remote-api-url").addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      connectRemoteBot();
+    }
+  });
+  $("#remote-api-url").addEventListener("input", () => {
+    remoteBot.configure({ baseUrl: $("#remote-api-url").value.trim() });
+    saveOpponentConfig();
+    renderOpponentControls();
+  });
+  $("#remote-api-url").addEventListener("change", () => {
+    remoteBot.configure({ baseUrl: $("#remote-api-url").value.trim() });
+    saveOpponentConfig();
+    renderOpponentControls();
+  });
+  $("#remote-matchtype").addEventListener("change", () => {
+    remoteBot.configure({ matchtype: $("#remote-matchtype").value });
+    saveOpponentConfig();
+  });
+  $("#remote-our-system").addEventListener("change", () => {
+    remoteBot.configure({ ourSystem: $("#remote-our-system").value });
+  });
+  $("#remote-their-system").addEventListener("change", () => {
+    remoteBot.configure({ theirSystem: $("#remote-their-system").value });
+  });
+  $("#remote-our-carding").addEventListener("change", () => {
+    remoteBot.configure({ ourCarding: $("#remote-our-carding").value });
+  });
+  $("#remote-their-carding").addEventListener("change", () => {
+    remoteBot.configure({ theirCarding: $("#remote-their-carding").value });
+  });
 
   $$("[data-close-dialog]").forEach((button) => {
     button.addEventListener("click", () => $(`#${button.dataset.closeDialog}`).close());
@@ -796,13 +1362,42 @@ function bindEvents() {
 
 async function boot() {
   game.random = secureRandom;
+  bot.setBiddingSystem(loadSavedBiddingSystem());
+  const saved = loadSavedOpponentConfig();
+  const savedUrl = typeof saved.baseUrl === "string" ? saved.baseUrl.trim() : "";
+  const isDocsUrl = /^https?:\/\/brill\.aalborgdata\.dk(\/seat-api\.html?)?\/?$/i.test(savedUrl);
+  remoteBot.configure({
+    mode: saved.mode === "remote" ? "remote" : "local",
+    baseUrl: savedUrl && !isDocsUrl ? savedUrl : DEFAULT_SEAT_API_URL,
+    matchtype: saved.matchtype === "MP" ? "MP" : "IMP",
+  });
+
+  // Bind UI controls immediately before any async network/WASM calls
   bindEvents();
   render();
-  await bot.init();
+
+  remoteBot
+    .loadServerConfig()
+    .then(() => {
+      if (!remoteBot.baseUrl && remoteBot.serverConfig.defaultUrl) {
+        remoteBot.configure({ baseUrl: remoteBot.serverConfig.defaultUrl });
+      }
+      renderOpponentControls();
+      if (remoteBot.isActive) {
+        remoteBot.probe().catch(() => {});
+      }
+    })
+    .catch(() => {});
+
+  try {
+    await bot.init();
+  } catch (error) {
+    console.warn("Bot initialization error; continuing with fallback.", error);
+  }
   renderEngine();
   game.dealNumber = 0;
   newDeal();
 }
 
-window.__bridgeRoom = { game, bot, sessionScore };
+window.__bridgeRoom = { game, bot, remoteBot, sessionScore };
 boot();

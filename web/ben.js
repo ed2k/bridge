@@ -52,6 +52,7 @@ export class BenEngine {
     this.loading = new Map();
     this.readyPromise = null;
     this.inferenceCount = 0;
+    this.runQueue = Promise.resolve();
   }
 
   setStatus(status, error = null) {
@@ -122,14 +123,19 @@ export class BenEngine {
   }
 
   async run(name, inputs) {
-    const session = await this.loadModel(name);
-    const feeds = {};
-    for (const [inputName, encoded] of Object.entries(inputs)) {
-      feeds[inputName] = new ort.Tensor("float32", encoded.data, encoded.dims);
-    }
-    const outputs = await session.run(feeds);
-    this.inferenceCount += 1;
-    return { session, outputs };
+    const task = async () => {
+      const session = await this.loadModel(name);
+      const feeds = {};
+      for (const [inputName, encoded] of Object.entries(inputs)) {
+        feeds[inputName] = new ort.Tensor("float32", encoded.data, encoded.dims);
+      }
+      const outputs = await session.run(feeds);
+      this.inferenceCount += 1;
+      return { session, outputs };
+    };
+    const next = this.runQueue.then(task, task);
+    this.runQueue = next.then(() => {}, () => {});
+    return next;
   }
 
   async bidEvaluation(context) {
@@ -143,7 +149,11 @@ export class BenEngine {
       vulnerability: context.vulnerability,
     });
     const { session, outputs } = await this.run("bidder", { input: encoded });
-    const scores = copyOutput(outputs[session.outputNames[0]]);
+    const allScores = copyOutput(outputs[session.outputNames[0]]);
+    const steps = encoded.dims[1];
+    const scores = allScores.length >= steps * 40
+      ? allScores.subarray((steps - 1) * 40, steps * 40)
+      : allScores;
     const legalBidIds = context.legalBidIds ?? [BID_PASS, ...Array.from({ length: 35 }, (_, index) => index + 5)];
     const selected = selectBid(scores, legalBidIds);
     const ranked = legalBidIds.map((id) => ({ id, score: scores[id] ?? 0 }))
@@ -247,7 +257,11 @@ export class BenEngine {
     });
     const model = playerModelName(context.contract.denomination, encoded.playerIndex);
     const { session, outputs } = await this.run(model, { input: encoded });
-    const scores = copyOutput(outputs[session.outputNames[0]]);
+    const allScores = copyOutput(outputs[session.outputNames[0]]);
+    const steps = encoded.dims[1];
+    const scores = allScores.length >= steps * 32
+      ? allScores.subarray((steps - 1) * 32, steps * 32)
+      : allScores;
     const leadSuit = context.trick?.length ? Math.floor(context.trick[0].card / 13) : null;
     const followers = leadSuit == null
       ? context.cards

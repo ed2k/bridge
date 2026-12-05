@@ -259,28 +259,38 @@ export class BridgeGame {
     const seat = this.currentPlayer;
     let accepted = false;
 
+    const meta = {};
+    if (action?.alert) meta.alert = true;
+    if (typeof action?.explanation === "string" && action.explanation.trim()) {
+      meta.explanation = action.explanation.trim();
+    }
+
     if (action?.type === "pass") {
       this.passes += 1;
-      this.auctionLog.push({ seat, type: "pass", text: "Pass" });
+      this.auctionLog.push({ seat, type: "pass", text: "Pass", ...meta });
       accepted = true;
     } else if (action?.type === "bid" && this.canBidForSeat(action.level, action.denomination, seat)) {
       this.highestBid = { level: action.level, denomination: action.denomination, seat };
+      this.doubled = 0;
       this.passes = 0;
       this.auctionLog.push({
         seat,
         type: "bid",
+        level: action.level,
+        denomination: action.denomination,
         text: `${action.level}${DENOMINATION_SHORT[action.denomination]}`,
+        ...meta,
       });
       accepted = true;
     } else if (action?.type === "double" && this.canDoubleForSeat(seat)) {
       this.doubled = 1;
       this.passes = 0;
-      this.auctionLog.push({ seat, type: "double", text: "Double" });
+      this.auctionLog.push({ seat, type: "double", text: "Double", ...meta });
       accepted = true;
     } else if (action?.type === "redouble" && this.canRedoubleForSeat(seat)) {
       this.doubled = 2;
       this.passes = 0;
-      this.auctionLog.push({ seat, type: "redouble", text: "Redouble" });
+      this.auctionLog.push({ seat, type: "redouble", text: "Redouble", ...meta });
       accepted = true;
     }
 
@@ -331,7 +341,14 @@ export class BridgeGame {
 
   finishAuction() {
     this.contract = { ...this.highestBid };
-    this.declarer = this.highestBid.seat;
+    const winningSide = this.highestBid.seat % 2;
+    const firstStrainBidder = this.auctionLog.find(
+      (entry) =>
+        entry.type === "bid" &&
+        entry.seat % 2 === winningSide &&
+        entry.denomination === this.highestBid.denomination,
+    );
+    this.declarer = firstStrainBidder ? firstStrainBidder.seat : this.highestBid.seat;
     this.dummy = (this.declarer + 2) % 4;
     this.leader = (this.declarer + 1) % 4;
     this.currentPlayer = this.leader;

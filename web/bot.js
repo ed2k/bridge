@@ -2,6 +2,7 @@ import { cardRank, cardSuit, DENOMINATION_SHORT, handShape } from "./game.js";
 import { actionForBidId } from "./ben_features.js";
 import { BenEngine } from "./ben.js";
 import { HybridSearchClient, normalizeHybridOptions } from "./hybrid.js";
+import { TdslBidder } from "./tdsl.js";
 
 function elapsedSince(started) {
   return Math.max(1, Math.round(performance.now() - started));
@@ -158,6 +159,16 @@ export class BridgeBot {
     this.hybridOptions = normalizeHybridOptions();
     this.hybridStatus = "idle";
     this.hybridDetail = {};
+    this.biddingSystem = "brill_jps_diff"; // "brill_jps_diff" | "ben_hybrid"
+    this.tdslStatus = "idle";
+    this.tdslDetail = {};
+    this.tdsl = new TdslBidder({
+      onStatus: (status, detail) => {
+        this.tdslStatus = status;
+        this.tdslDetail = detail;
+        this.refreshStatus();
+      },
+    });
     this.hybrid = new HybridSearchClient({
       onStatus: (status, detail) => {
         this.hybridStatus = status;
@@ -206,9 +217,20 @@ export class BridgeBot {
     }
 
     this.benReady = this.ben.init().catch(() => "error");
+    if (this.biddingSystem === "brill_jps_diff") this.tdsl.init().catch(() => {});
     if (this.hybridOptions.enabled) this.hybrid.init().catch(() => {});
     this.refreshStatus();
     return this.status;
+  }
+
+  setBiddingSystem(system) {
+    const next = system === "ben_hybrid" ? "ben_hybrid" : "brill_jps_diff";
+    this.biddingSystem = next;
+    if (next === "brill_jps_diff" && this.tdslStatus === "idle") {
+      this.tdsl.init().catch(() => {});
+    }
+    this.refreshStatus();
+    return this.biddingSystem;
   }
 
   setHybridOptions(options = {}) {
@@ -291,6 +313,21 @@ export class BridgeBot {
 
   async bid(context) {
     const started = performance.now();
+    let tdslFallbackNote = "";
+    if (this.biddingSystem === "brill_jps_diff") {
+      const tdslResult = await this.tdsl.evaluate(context);
+      if (tdslResult?.matched) {
+        this.emitDecision({
+          ...tdslResult.decision,
+          durationMs: elapsedSince(started),
+        });
+        return tdslResult.action;
+      }
+      if (tdslResult?.reason) {
+        tdslFallbackNote = `${tdslResult.reason} — continuing with BEN/Hybrid`;
+      }
+    }
+
     const neural = await this.neuralBidEvaluation(context);
     if (neural) {
       let searchError = null;
@@ -307,6 +344,7 @@ export class BridgeBot {
             durationMs: elapsedSince(started),
             stats: result.stats,
             searchWeight: this.hybridOptions.searchWeight,
+            ...(tdslFallbackNote ? { explanation: tdslFallbackNote } : {}),
           });
           return selected;
         }
@@ -317,6 +355,7 @@ export class BridgeBot {
       this.emitDecision({
         ...neural.decision,
         durationMs: elapsedSince(started),
+        ...(tdslFallbackNote ? { explanation: tdslFallbackNote } : {}),
         error: searchError?.message ?? this.neuralFailure?.message ?? this.ben.error?.message,
       });
       return neural.action;
@@ -363,6 +402,7 @@ export class BridgeBot {
       candidates: [],
       legalCount: context.legalBidIds?.length ?? 36,
       durationMs: elapsedSince(started),
+      ...(tdslFallbackNote ? { explanation: tdslFallbackNote } : {}),
       error: this.neuralFailure?.message ?? this.ben.error?.message,
     });
     return action;

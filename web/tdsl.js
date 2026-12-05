@@ -1,0 +1,703 @@
+import {
+  DENOMINATION_SHORT,
+  EAST,
+  NORTH,
+  SOUTH,
+  WEST,
+  cardRank,
+  cardSuit,
+} from "./game.js";
+import { bidIdForAction } from "./ben_features.js";
+
+export const DEFAULT_TDSL_URL = "./assets/systems/brill_jps_diff.tdsl";
+export const FALLBACK_NODE_NAME = "__FALLBACK__";
+
+const CALL_DENOM_TO_TOKEN = ["C", "D", "H", "S", "NT"];
+const TOKEN_TO_DENOM = { C: 0, D: 1, H: 2, S: 3, NT: 4, N: 4 };
+
+export function parseTdslCall(rawToken) {
+  const token = String(rawToken || "").trim().toUpperCase();
+  if (token === "PASS" || token === "P" || token === "--") {
+    return { token: "PASS", action: { type: "pass" } };
+  }
+  if (token === "X" || token === "DB" || token === "DBL" || token === "DOUBLE") {
+    return { token: "X", action: { type: "double" } };
+  }
+  if (token === "XX" || token === "RD" || token === "RDBL" || token === "REDOUBLE") {
+    return { token: "XX", action: { type: "redouble" } };
+  }
+  const match = token.match(/^([1-7])(C|D|H|S|NT|N)$/);
+  if (!match) {
+    throw new Error(`Invalid TDSL call token: "${rawToken}"`);
+  }
+  const level = Number(match[1]);
+  const denomination = TOKEN_TO_DENOM[match[2]];
+  const canonical = `${level}${CALL_DENOM_TO_TOKEN[denomination]}`;
+  return {
+    token: canonical,
+    action: {
+      type: "bid",
+      level,
+      denomination,
+      label: `${level}${DENOMINATION_SHORT[denomination]}`,
+    },
+  };
+}
+
+export function auctionEntryToTdslToken(entry) {
+  if (!entry || typeof entry !== "object") return null;
+  if (entry.type === "pass") return "PASS";
+  if (entry.type === "double") return "X";
+  if (entry.type === "redouble") return "XX";
+  if (entry.type === "bid") {
+    if (Number.isInteger(entry.level) && Number.isInteger(entry.denomination)) {
+      return `${entry.level}${CALL_DENOM_TO_TOKEN[entry.denomination]}`;
+    }
+    if (typeof entry.text === "string") {
+      const cleaned = entry.text
+        .trim()
+        .toUpperCase()
+        .replace("♣", "C")
+        .replace("♦", "D")
+        .replace("♥", "H")
+        .replace("♠", "S");
+      try {
+        return parseTdslCall(cleaned).token;
+      } catch {
+        return null;
+      }
+    }
+  }
+  return null;
+}
+
+export function auctionLogToTdslTokens(auctionLog = []) {
+  const tokens = [];
+  for (const entry of auctionLog) {
+    const token = auctionEntryToTdslToken(entry);
+    if (token) tokens.push(token);
+  }
+  return tokens;
+}
+
+function isSeatVulnerable(vulnerability, seat) {
+  const vul = String(vulnerability || "None").trim().toUpperCase();
+  if (vul === "BOTH" || vul === "ALL") return true;
+  if (vul === "NS" || vul === "N-S") return seat === NORTH || seat === SOUTH;
+  if (vul === "EW" || vul === "E-W") return seat === EAST || seat === WEST;
+  return false;
+}
+
+/**
+ * Exact JS port of ed2k/bid src/bid/features.py BridgeFeatures for TDSL evaluation.
+ */
+export function extractTdslFeatures(cards, auctionLog = [], { seat = SOUTH, vulnerability = "None" } = {}) {
+  // Suit buckets indexed as 0:C, 1:D, 2:H, 3:S matching web/game.js
+  const suits = [[], [], [], []];
+  for (const card of cards || []) {
+    const s = cardSuit(card);
+    if (s >= 0 && s < 4) suits[s].push(cardRank(card));
+  }
+
+  const hcpForRank = (r) => (r === 14 ? 4 : r === 13 ? 3 : r === 12 ? 2 : r === 11 ? 1 : 0);
+  const suitStats = (ranks) => {
+    let hcp = 0;
+    let hasAce = false;
+    let hasKing = false;
+    let hasQueen = false;
+    let hasJack = false;
+    let hasTen = false;
+    let controls = 0;
+    for (const r of ranks) {
+      hcp += hcpForRank(r);
+      if (r === 14) {
+        hasAce = true;
+        controls += 2;
+      } else if (r === 13) {
+        hasKing = true;
+        controls += 1;
+      } else if (r === 12) hasQueen = true;
+      else if (r === 11) hasJack = true;
+      else if (r === 10) hasTen = true;
+    }
+    const len = ranks.length;
+    const top2 = (hasAce ? 1 : 0) + (hasKing ? 1 : 0);
+    const top3 = top2 + (hasQueen ? 1 : 0);
+
+    let stopper = 0;
+    if (hasAce) stopper = 2;
+    else if (hasKing && len >= 2) stopper = 2;
+    else if (hasQueen && len >= 3) stopper = 1;
+    else if (hasJack && hasTen && len >= 3) stopper = 1;
+
+    let ltc = 0;
+    if (len === 1) {
+      if (!hasAce) ltc += 1;
+    } else if (len === 2) {
+      if (!hasAce) ltc += 1;
+      if (!hasKing) ltc += 1;
+    } else if (len >= 3) {
+      if (!hasAce) ltc += 1;
+      if (!hasKing) ltc += 1;
+      if (!hasQueen) ltc += 1;
+    }
+
+    let quickTricks = 0;
+    if (hasAce && hasKing) quickTricks = 2.0;
+    else if (hasAce && hasQueen) quickTricks = 1.5;
+    else if (hasAce) quickTricks = 1.0;
+    else if (hasKing && hasQueen) quickTricks = 1.0;
+    else if (hasKing && len >= 2) quickTricks = 0.5;
+
+    let distPoints = 0;
+    if (len === 0) distPoints = 3;
+    else if (len === 1) distPoints = 2;
+    else if (len === 2) distPoints = 1;
+    const shortHonorPenalty = len < 3 && (hasAce || hasKing || hasQueen || hasJack) ? 1 : 0;
+
+    return {
+      len,
+      hcp,
+      controls,
+      top2,
+      top3,
+      stopper,
+      ltc,
+      quickTricks,
+      distPoints,
+      shortHonorPenalty,
+      hasAce,
+      hasKing,
+      hasQueen,
+      hasJack,
+      hasTen,
+    };
+  };
+
+  const c = suitStats(suits[0]);
+  const d = suitStats(suits[1]);
+  const h = suitStats(suits[2]);
+  const s = suitStats(suits[3]);
+
+  const lens = [s.len, h.len, d.len, c.len];
+  const sortedDesc = [...lens].sort((a, b) => b - a);
+  const longest = sortedDesc[0];
+  const secondLongest = sortedDesc[1];
+  const thirdLongest = sortedDesc[2];
+  const shortest = sortedDesc[3];
+  const shapeKey = sortedDesc.join("");
+
+  const isBalanced = shapeKey === "4333" || shapeKey === "4432" || shapeKey === "5332";
+  const isSemiBalanced = isBalanced || shapeKey === "5422" || shapeKey === "6322";
+
+  let voidCount = 0;
+  let singletonCount = 0;
+  let doubletonCount = 0;
+  for (const len of lens) {
+    if (len === 0) voidCount += 1;
+    else if (len === 1) singletonCount += 1;
+    else if (len === 2) doubletonCount += 1;
+  }
+
+  const hcp = s.hcp + h.hcp + d.hcp + c.hcp;
+  const controls = s.controls + h.controls + d.controls + c.controls;
+  const losingTrickCount = s.ltc + h.ltc + d.ltc + c.ltc;
+  const quickTricks = s.quickTricks + h.quickTricks + d.quickTricks + c.quickTricks;
+  const totalPoints =
+    hcp +
+    (s.distPoints + h.distPoints + d.distPoints + c.distPoints) -
+    (s.shortHonorPenalty + h.shortHonorPenalty + d.shortHonorPenalty + c.shortHonorPenalty);
+
+  const tokens = auctionLogToTdslTokens(auctionLog);
+  const auctionLen = tokens.length;
+  const isOpening = !tokens.some((tok) => tok !== "PASS");
+  const rule20Total = hcp + longest + secondLongest;
+  const thirdOrFourth = isOpening && auctionLen >= 2;
+  const needQt = thirdOrFourth ? 1.5 : 2.0;
+  const ruleOf21 = rule20Total >= 21 && quickTricks >= needQt;
+
+  return {
+    hcp,
+    major_hcp: h.hcp + s.hcp,
+    minor_hcp: c.hcp + d.hcp,
+    spade_hcp: s.hcp,
+    heart_hcp: h.hcp,
+    diamond_hcp: d.hcp,
+    club_hcp: c.hcp,
+
+    spade_len: s.len,
+    heart_len: h.len,
+    diamond_len: d.len,
+    club_len: c.len,
+
+    longest_suit_len: longest,
+    second_longest_len: secondLongest,
+    third_longest_len: thirdLongest,
+    shortest_suit_len: shortest,
+    shape_pattern: shapeKey,
+
+    spade_is_longest: s.len === longest,
+    heart_is_longest: h.len === longest,
+    diamond_is_longest: d.len === longest,
+    club_is_longest: c.len === longest,
+
+    s_is_best_major: s.len >= h.len,
+    h_is_best_major: h.len >= s.len,
+    d_is_best_minor: d.len >= c.len,
+    c_is_best_minor: c.len >= d.len,
+
+    is_balanced: isBalanced,
+    is_semi_balanced: isSemiBalanced,
+    is_unbalanced: !isSemiBalanced,
+
+    void_count: voidCount,
+    singleton_count: singletonCount,
+    doubleton_count: doubletonCount,
+    has_void: voidCount > 0,
+    has_singleton: singletonCount > 0,
+
+    controls,
+    ace_count: (s.hasAce ? 1 : 0) + (h.hasAce ? 1 : 0) + (d.hasAce ? 1 : 0) + (c.hasAce ? 1 : 0),
+    king_count: (s.hasKing ? 1 : 0) + (h.hasKing ? 1 : 0) + (d.hasKing ? 1 : 0) + (c.hasKing ? 1 : 0),
+    queen_count: (s.hasQueen ? 1 : 0) + (h.hasQueen ? 1 : 0) + (d.hasQueen ? 1 : 0) + (c.hasQueen ? 1 : 0),
+    jack_count: (s.hasJack ? 1 : 0) + (h.hasJack ? 1 : 0) + (d.hasJack ? 1 : 0) + (c.hasJack ? 1 : 0),
+
+    s_top2_honors: s.top2,
+    h_top2_honors: h.top2,
+    d_top2_honors: d.top2,
+    c_top2_honors: c.top2,
+
+    s_top3_honors: s.top3,
+    h_top3_honors: h.top3,
+    d_top3_honors: d.top3,
+    c_top3_honors: c.top3,
+
+    s_stopper: s.stopper,
+    h_stopper: h.stopper,
+    d_stopper: d.stopper,
+    c_stopper: c.stopper,
+
+    total_points: totalPoints,
+    losing_trick_count: losingTrickCount,
+    quick_tricks: quickTricks,
+    rule20_total: rule20Total,
+    rule_of_21: ruleOf21,
+
+    auction_len: auctionLen,
+    is_opening: isOpening,
+    is_vulnerable: isSeatVulnerable(vulnerability, seat),
+  };
+}
+
+function parseConditionValue(raw) {
+  const s = raw.trim();
+  if (s === "True" || s === "true") return true;
+  if (s === "False" || s === "false") return false;
+  if (/^-?\d+(\.\d+)?$/.test(s)) return Number(s);
+  if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) {
+    return s.slice(1, -1);
+  }
+  return s;
+}
+
+function parseCondition(rawCond) {
+  const match = rawCond.trim().match(/^([A-Za-z_][A-Za-z0-9_]*)\s*(==|!=|>=|<=|>|<)\s*(.+)$/);
+  if (!match) {
+    throw new Error(`Malformed TDSL condition: "${rawCond}"`);
+  }
+  return {
+    key: match[1],
+    op: match[2],
+    value: parseConditionValue(match[3]),
+    raw: rawCond.trim(),
+  };
+}
+
+function evalCondition(cond, feats) {
+  if (!Object.prototype.hasOwnProperty.call(feats, cond.key)) return false;
+  const actual = feats[cond.key];
+  const expected = cond.value;
+  switch (cond.op) {
+    case "==":
+      return actual === expected;
+    case "!=":
+      return actual !== expected;
+    case ">=":
+      return typeof actual === "number" && typeof expected === "number" && actual >= expected;
+    case "<=":
+      return typeof actual === "number" && typeof expected === "number" && actual <= expected;
+    case ">":
+      return typeof actual === "number" && typeof expected === "number" && actual > expected;
+    case "<":
+      return typeof actual === "number" && typeof expected === "number" && actual < expected;
+    default:
+      return false;
+  }
+}
+
+function parseRuleLine(line) {
+  const headerMatch = line.match(/^RULE\s+(\S+):\s*(.*)$/);
+  if (!headerMatch) throw new Error(`Malformed RULE line: "${line}"`);
+  const ruleId = headerMatch[1];
+  const rest = headerMatch[2].trim();
+  const arrowIndex = rest.lastIndexOf("->");
+  if (arrowIndex === -1) throw new Error(`RULE line missing "-> <CALL>": "${line}"`);
+
+  let lhs = rest.slice(0, arrowIndex).trim();
+  const callTok = rest.slice(arrowIndex + 2).trim();
+  const parsedCall = parseTdslCall(callTok);
+
+  let priority = 10;
+  const prioMatch = lhs.match(/^PRIORITY\s+(-?\d+)\b\s*(.*)$/);
+  if (prioMatch) {
+    priority = Number(prioMatch[1]);
+    lhs = prioMatch[2].trim();
+  }
+
+  let isNegative = false;
+  if (lhs === "NOT" || lhs.startsWith("NOT ")) {
+    isNegative = true;
+    lhs = lhs.slice(3).trim();
+  }
+
+  const conditions = [];
+  if (lhs.startsWith("IF ")) {
+    const condStr = lhs.slice(3).trim();
+    if (condStr && condStr.toUpperCase() !== "TRUE") {
+      for (const part of condStr.split(",")) {
+        if (part.trim()) conditions.push(parseCondition(part));
+      }
+    }
+  } else if (lhs) {
+    throw new Error(`Unexpected clause "${lhs}" in RULE line: "${line}"`);
+  }
+
+  return {
+    ruleId,
+    priority,
+    isNegative,
+    conditions,
+    callToken: parsedCall.token,
+    action: parsedCall.action,
+  };
+}
+
+/**
+ * Parse .tdsl text into a prefix-tree bidding system matching ed2k/bid TreeDSL.
+ */
+export function parseTreeDsl(text) {
+  let name = "tree_dsl";
+  let fallbackPath = null;
+  const nodes = new Map();
+  let rootName = "root";
+  let ruleCount = 0;
+
+  const stack = []; // { indent, node }
+  const lines = String(text || "").split(/\r?\n/);
+
+  for (let index = 0; index < lines.length; index += 1) {
+    const lineno = index + 1;
+    const rawLine = lines[index];
+    const stripped = rawLine.trim();
+    if (!stripped || stripped.startsWith("#")) continue;
+
+    const indent = rawLine.length - rawLine.replace(/^[ \t]+/, "").length;
+    if (rawLine.slice(0, indent).includes("\t")) {
+      throw new Error(`TDSL line ${lineno}: tabs are not supported in indentation.`);
+    }
+
+    while (stack.length && indent <= stack[stack.length - 1].indent) {
+      stack.pop();
+    }
+
+    if (!stack.length) {
+      if (stripped.startsWith("SYSTEM ")) {
+        name = stripped.slice("SYSTEM ".length).trim();
+        continue;
+      }
+      if (stripped.startsWith("FALLBACK ")) {
+        fallbackPath = stripped.slice("FALLBACK ".length).trim();
+        continue;
+      }
+      const nodeMatch = stripped.match(/^NODE\s+(\S+):$/);
+      if (nodeMatch) {
+        const nodeName = nodeMatch[1];
+        if (nodeName === FALLBACK_NODE_NAME) {
+          throw new Error(`TDSL line ${lineno}: reserved node name ${FALLBACK_NODE_NAME}.`);
+        }
+        let node = nodes.get(nodeName);
+        if (!node) {
+          node = { name: nodeName, rules: [], transitions: new Map(), isNamed: true };
+          nodes.set(nodeName, node);
+        }
+        stack.push({ indent, node });
+        continue;
+      }
+      throw new Error(`TDSL line ${lineno}: unexpected top-level directive "${stripped}"`);
+    }
+
+    const parent = stack[stack.length - 1].node;
+    if (stripped.startsWith("RULE ")) {
+      parent.rules.push(parseRuleLine(stripped));
+      ruleCount += 1;
+      continue;
+    }
+
+    const gotoMatch = stripped.match(/^ON\s+([^:]+):\s*GOTO\s+(\S+)$/);
+    if (gotoMatch) {
+      const rawTok = gotoMatch[1].trim();
+      const callTok = rawTok === "*" ? "*" : parseTdslCall(rawTok).token;
+      const targetName = gotoMatch[2].trim();
+      parent.transitions.set(callTok, targetName);
+      continue;
+    }
+
+    const onMatch = stripped.match(/^ON\s+([^:]+):$/);
+    if (onMatch) {
+      const rawTok = onMatch[1].trim();
+      if (rawTok === "*") {
+        throw new Error(`TDSL line ${lineno}: ON * requires GOTO <node>.`);
+      }
+      const callTok = parseTdslCall(rawTok).token;
+      const childName = `${parent.name}/${callTok}`;
+      if (nodes.has(childName)) {
+        throw new Error(`TDSL line ${lineno}: duplicate child branch "${childName}".`);
+      }
+      const child = { name: childName, rules: [], transitions: new Map(), isNamed: false };
+      nodes.set(childName, child);
+      parent.transitions.set(callTok, childName);
+      stack.push({ indent, node: child });
+      continue;
+    }
+
+    throw new Error(`TDSL line ${lineno}: unrecognized statement "${stripped}"`);
+  }
+
+  if (!nodes.has(rootName)) {
+    rootName = nodes.size ? nodes.keys().next().value : "root";
+    if (!nodes.has(rootName)) {
+      nodes.set(rootName, { name: rootName, rules: [], transitions: new Map(), isNamed: true });
+    }
+  }
+
+  for (const [nodeName, node] of nodes.entries()) {
+    for (const [callTok, target] of node.transitions.entries()) {
+      if (target !== FALLBACK_NODE_NAME && !nodes.has(target)) {
+        throw new Error(`TDSL node "${nodeName}" transition ON ${callTok} targets unknown node "${target}".`);
+      }
+    }
+  }
+
+  return {
+    name,
+    fallbackPath,
+    rootName,
+    nodes,
+    nodeCount: nodes.size,
+    namedNodeCount: [...nodes.values()].filter((n) => n.isNamed).length,
+    ruleCount,
+  };
+}
+
+export function traceTdslNode(tree, historyTokens) {
+  let current = tree.rootName;
+  const path = [];
+  for (const tok of historyTokens) {
+    path.push(tok);
+    const node = tree.nodes.get(current);
+    if (!node) {
+      current = FALLBACK_NODE_NAME;
+      continue;
+    }
+    let next = node.transitions.get(tok);
+    if (!next || !tree.nodes.has(next)) {
+      next = node.transitions.get("*");
+    }
+    if (!next || !tree.nodes.has(next)) {
+      current = FALLBACK_NODE_NAME;
+    } else {
+      current = next;
+    }
+  }
+  return { nodeName: current, pathTokens: path };
+}
+
+function ruleMatches(rule, feats) {
+  for (const cond of rule.conditions) {
+    if (!evalCondition(cond, feats)) return false;
+  }
+  return true;
+}
+
+function computeLegalCallSet(context) {
+  if (Array.isArray(context.legalBidIds) && context.legalBidIds.length > 0) {
+    return new Set(context.legalBidIds);
+  }
+  return null;
+}
+
+export function evaluateTdslTree(tree, context) {
+  const started = performance.now();
+  const historyTokens = auctionLogToTdslTokens(context.auctionLog);
+  const { nodeName, pathTokens } = traceTdslNode(tree, historyTokens);
+  const node = nodeName !== FALLBACK_NODE_NAME ? tree.nodes.get(nodeName) : null;
+
+  if (!node || !node.rules.length) {
+    return {
+      matched: false,
+      nodeName,
+      pathTokens,
+      reason: nodeName === FALLBACK_NODE_NAME
+        ? `Auction path (${pathTokens.join(" → ") || "opening"}) outside TDSL tree`
+        : `No rules at TDSL node ${nodeName}`,
+    };
+  }
+
+  const feats = extractTdslFeatures(context.cards, context.auctionLog, {
+    seat: context.seat,
+    vulnerability: context.vulnerability || "None",
+  });
+  const legalBidSet = computeLegalCallSet(context);
+
+  const vetoed = new Map();
+  const matchedPos = [];
+  for (const rule of node.rules) {
+    if (!ruleMatches(rule, feats)) continue;
+    if (rule.isNegative) {
+      if (!vetoed.has(rule.callToken)) vetoed.set(rule.callToken, rule.ruleId);
+    } else {
+      matchedPos.push(rule);
+    }
+  }
+
+  const bestByCall = new Map();
+  for (const rule of matchedPos) {
+    if (vetoed.has(rule.callToken)) continue;
+    if (legalBidSet) {
+      const bidId = bidIdForAction(rule.action);
+      if (!legalBidSet.has(bidId)) continue;
+    }
+    const prev = bestByCall.get(rule.callToken);
+    if (!prev || rule.priority > prev.priority) {
+      bestByCall.set(rule.callToken, rule);
+    }
+  }
+
+  const winners = [...bestByCall.values()].sort((a, b) => {
+    if (b.priority !== a.priority) return b.priority - a.priority;
+    return a.callToken < b.callToken ? -1 : a.callToken > b.callToken ? 1 : 0;
+  });
+
+  if (!winners.length) {
+    return {
+      matched: false,
+      nodeName,
+      pathTokens,
+      reason: `No legal TDSL rule matched at node ${nodeName}`,
+    };
+  }
+
+  const top = winners[0];
+  const durationMs = Math.max(1, Math.round(performance.now() - started));
+  const condSummary = top.conditions.length
+    ? top.conditions.map((c) => c.raw).join(", ")
+    : "TRUE";
+
+  const action = {
+    ...top.action,
+    explanation: `${top.ruleId} [${nodeName}]`,
+  };
+
+  const candidates = winners.slice(0, 4).map((rule) => ({
+    id: bidIdForAction(rule.action),
+    action: rule.action,
+    score: rule.priority,
+    ruleId: rule.ruleId,
+  }));
+
+  return {
+    matched: true,
+    nodeName,
+    pathTokens,
+    ruleId: top.ruleId,
+    priority: top.priority,
+    conditions: top.conditions.map((c) => c.raw),
+    action,
+    decision: {
+      phase: "bid",
+      stage: "auction",
+      seat: context.seat,
+      engine: "TDSL",
+      model: tree.name,
+      selected: action,
+      candidates,
+      legalCount: context.legalBidIds?.length ?? 36,
+      durationMs,
+      explanation: `${top.ruleId} (p${top.priority}) @ ${nodeName} · IF ${condSummary}`,
+    },
+  };
+}
+
+export class TdslBidder {
+  constructor({ url = DEFAULT_TDSL_URL, onStatus } = {}) {
+    this.url = url;
+    this.onStatus = onStatus;
+    this.status = "idle"; // "idle" | "loading" | "ready" | "error"
+    this.tree = null;
+    this.error = null;
+    this.loadPromise = null;
+  }
+
+  setStatus(status, error = null) {
+    this.status = status;
+    this.error = error;
+    this.onStatus?.(status, {
+      tree: this.tree,
+      error,
+      name: this.tree?.name || "brill_jps_diff",
+      nodeCount: this.tree?.nodeCount || 0,
+      ruleCount: this.tree?.ruleCount || 0,
+    });
+  }
+
+  async init() {
+    if (this.loadPromise) return this.loadPromise;
+    this.setStatus("loading", null);
+    this.loadPromise = (async () => {
+      try {
+        const response = await fetch(new URL(this.url, document.baseURI), { cache: "no-store" });
+        if (!response.ok) {
+          throw new Error(`Failed to fetch TDSL system (${response.status})`);
+        }
+        const text = await response.text();
+        this.tree = parseTreeDsl(text);
+        this.setStatus("ready", null);
+        return this.tree;
+      } catch (error) {
+        this.setStatus("error", error);
+        throw error;
+      }
+    })();
+    return this.loadPromise;
+  }
+
+  async evaluate(context) {
+    if (this.status === "idle") {
+      try {
+        await this.init();
+      } catch {
+        return { matched: false, reason: this.error?.message || "TDSL failed to load" };
+      }
+    } else if (this.status === "loading" && this.loadPromise) {
+      try {
+        await this.loadPromise;
+      } catch {
+        return { matched: false, reason: this.error?.message || "TDSL failed to load" };
+      }
+    }
+    if (!this.tree) {
+      return { matched: false, reason: this.error?.message || "TDSL system unavailable" };
+    }
+    return evaluateTdslTree(this.tree, context);
+  }
+}

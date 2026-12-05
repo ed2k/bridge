@@ -634,6 +634,12 @@ button:disabled {
   animation: pulse 1s ease-in-out infinite;
 }
 
+.turn-banner.is-error {
+  border-color: rgba(214, 118, 118, 0.52);
+  color: #f4b6b6;
+  background: rgba(58, 16, 18, 0.72);
+}
+
 .hand-zone {
   margin-top: calc(18px * var(--site-space, 1));
   padding: calc(20px * var(--site-space, 1));
@@ -1418,8 +1424,187 @@ button.card.is-illegal {
   color: #d2b27d;
 }
 
+.opponent-panel {
+  min-width: 0;
+}
+
+.opponent-mode-picker {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.opponent-mode-picker button {
+  min-height: 36px;
+  padding: 0 10px;
+  border: 1px solid var(--site-border);
+  border-radius: 10px;
+  color: var(--site-muted);
+  background: rgba(8, 23, 25, 0.45);
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  transition:
+    border-color calc(160ms * var(--site-motion, 1)) ease,
+    background-color calc(160ms * var(--site-motion, 1)) ease,
+    color calc(160ms * var(--site-motion, 1)) ease;
+}
+
+.opponent-mode-picker button:hover {
+  border-color: rgba(201, 161, 91, 0.55);
+  color: var(--site-fg);
+}
+
+.opponent-mode-picker button.is-selected {
+  border-color: var(--site-accent);
+  color: var(--site-on-accent);
+  background: var(--site-accent);
+}
+
+.remote-bot-config {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid rgba(43, 66, 67, 0.62);
+}
+
+.remote-bot-config .field-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+  color: var(--site-muted);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.remote-bot-config .field-label a {
+  color: var(--site-accent);
+  font-weight: 600;
+  letter-spacing: 0;
+  text-transform: none;
+  text-underline-offset: 2px;
+}
+
+.remote-url-row {
+  display: flex;
+  gap: 8px;
+  align-items: stretch;
+}
+
+.remote-url-row input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 36px;
+  padding: 0 10px;
+  border: 1px solid var(--site-border);
+  border-radius: 10px;
+  color: var(--site-fg);
+  background: rgba(6, 17, 19, 0.68);
+  font: inherit;
+  font-size: 11px;
+}
+
+.remote-url-row input:focus-visible {
+  outline: 2px solid var(--site-accent);
+  outline-offset: 2px;
+}
+
+.remote-url-row .button {
+  min-height: 36px;
+  padding: 0 12px;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.remote-options-row,
+.remote-systems-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.inline-select {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  color: var(--site-muted);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.inline-select select {
+  width: 100%;
+  height: 32px;
+  padding: 0 8px;
+  border: 1px solid var(--site-border);
+  border-radius: 8px;
+  color: var(--site-fg);
+  background: rgba(6, 17, 19, 0.72);
+  font-size: 11px;
+}
+
+.remote-retry-row {
+  margin-top: 10px;
+}
+
+.remote-retry-row .button {
+  width: 100%;
+  min-height: 36px;
+  font-size: 12px;
+}
+
+.live-badge.is-remote-ok {
+  border-color: rgba(114, 205, 165, 0.45);
+  color: #8ee0be;
+}
+
+.live-badge.is-tdsl-ok {
+  border-color: rgba(127, 212, 201, 0.45);
+  color: #7fd4c9;
+}
+
+.live-badge.is-remote-err {
+  border-color: rgba(214, 118, 118, 0.45);
+  color: #f0a4a4;
+}
+
+.bidding-system-panel .research-status a {
+  color: var(--site-accent);
+  text-underline-offset: 2px;
+}
+
 .bot-decision-log li[data-engine="hybrid"] .bot-engine {
   color: var(--site-accent);
+}
+
+.bot-decision-log li[data-engine="tdsl"] .bot-engine {
+  color: #7fd4c9;
+}
+
+.bot-decision-log li[data-engine="remote api"] .bot-engine {
+  color: #8ee0be;
+}
+
+.bot-decision-note {
+  margin-top: 5px;
+  color: #c7d6d0;
+  font-size: 10px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.log-alert {
+  color: var(--site-accent);
+  font-size: 10px;
+  margin-left: 5px;
 }
 
 .bot-decision-meta {
@@ -1470,11 +1655,34 @@ button.card.is-illegal {
   color: var(--site-accent);
 }
 
+.bot-decision-log li[data-failed="true"] .bot-decision-head strong,
+.bot-decision-log li[data-failed="true"] .bot-engine {
+  color: #f0a4a4;
+}
+
 .bot-decision-error {
   margin-top: 6px;
-  color: #d2b27d;
-  font-size: 9px;
+  color: #f0a4a4;
+  font-size: 10px;
+  line-height: 1.45;
   overflow-wrap: anywhere;
+}
+
+.bot-debug-block {
+  margin: 6px 0 0;
+  padding: 8px;
+  border: 1px solid rgba(214, 118, 118, 0.35);
+  border-radius: 8px;
+  background: rgba(7, 15, 17, 0.78);
+  color: #f0c2c2;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 9px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 180px;
+  overflow: auto;
+  user-select: text;
 }
 
 .bot-log-empty {
@@ -1719,6 +1927,7 @@ button.card.is-illegal {
     align-items: start;
   }
 
+  .opponent-panel,
   .bot-log-panel,
   .research-panel {
     grid-column: 1 / -1;

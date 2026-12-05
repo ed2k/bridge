@@ -7,8 +7,8 @@
     <meta name="description" content="Play contract bridge against BEN-powered neural bots running privately in your browser with WebAssembly." />
     <title>Bridge Room — Play Against WASM Bots</title>
     <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg" />
-    <link rel="stylesheet" href="./styles.css" />
-    <script type="module" src="./app.js"></script>
+    <link rel="stylesheet" href="./styles.css?v=6" />
+    <script type="module" src="./app.js?v=6"></script>
   </head>
   <body>
     <div class="app-shell">
@@ -101,7 +101,7 @@
                   <span><strong id="hcp-value">–</strong> HCP</span>
                   <span id="shape-value">Dealing…</span>
                 </div>
-                <button class="button button-secondary auto-play-toggle" id="auto-play-south" type="button" aria-pressed="false" disabled>Auto play South</button>
+                <button class="button button-secondary auto-play-toggle" id="auto-play-south" type="button" aria-pressed="false">Auto play South</button>
               </div>
             </div>
 
@@ -204,6 +204,92 @@
             <ol class="event-log" id="event-log" aria-live="polite"></ol>
           </section>
 
+          <section class="panel opponent-panel" aria-label="Opponent team bot">
+            <div class="panel-heading compact">
+              <div>
+                <span class="eyebrow">East – West</span>
+                <h2>Opponent team</h2>
+              </div>
+              <span class="live-badge" id="opponent-status-badge">Local</span>
+            </div>
+
+            <div class="opponent-mode-picker" role="group" aria-label="Opponent team bot source">
+              <button type="button" id="opponent-mode-local" data-opponent-mode="local" class="is-selected" aria-pressed="true">Our bot (Local)</button>
+              <button type="button" id="opponent-mode-remote" data-opponent-mode="remote" aria-pressed="false">Remote Seat API</button>
+            </div>
+
+            <div class="remote-bot-config" id="remote-bot-config" hidden>
+              <label class="field-label" for="remote-api-url">
+                <span>Seat Robot API URL</span>
+                <a href="https://brill.aalborgdata.dk/seat-api.html" target="_blank" rel="noopener noreferrer">API spec</a>
+              </label>
+              <div class="remote-url-row">
+                <input
+                  id="remote-api-url"
+                  type="url"
+                  inputmode="url"
+                  autocomplete="off"
+                  spellcheck="false"
+                  value="https://brillservice.aalborgdata.dk"
+                  placeholder="https://brillservice.aalborgdata.dk"
+                />
+                <button class="button button-secondary" id="remote-api-test" type="button">Connect</button>
+              </div>
+
+              <div class="remote-options-row">
+                <label class="inline-select">
+                  <span>Scoring</span>
+                  <select id="remote-matchtype">
+                    <option value="IMP">IMP</option>
+                    <option value="MP">MP</option>
+                  </select>
+                </label>
+              </div>
+
+              <div class="remote-systems-grid" id="remote-systems-grid" hidden>
+                <label class="inline-select" id="remote-our-system-wrap" hidden>
+                  <span>E/W system</span>
+                  <select id="remote-our-system"></select>
+                </label>
+                <label class="inline-select" id="remote-their-system-wrap" hidden>
+                  <span>Reads N/S</span>
+                  <select id="remote-their-system"></select>
+                </label>
+                <label class="inline-select" id="remote-our-carding-wrap" hidden>
+                  <span>E/W carding</span>
+                  <select id="remote-our-carding"></select>
+                </label>
+                <label class="inline-select" id="remote-their-carding-wrap" hidden>
+                  <span>Reads carding</span>
+                  <select id="remote-their-carding"></select>
+                </label>
+              </div>
+
+              <div class="remote-retry-row" id="remote-retry-row" hidden>
+                <button class="button button-primary" id="remote-api-retry" type="button">Retry remote move</button>
+              </div>
+
+              <p class="research-status" id="remote-bot-detail">Enter a Seat Robot API base URL (implements GET /, /bid, /lead, /play) and click Connect.</p>
+            </div>
+          </section>
+
+          <section class="panel bidding-system-panel" aria-label="Local bot bidding system">
+            <div class="panel-heading compact">
+              <div>
+                <span class="eyebrow">Our bot</span>
+                <h2>Bidding system</h2>
+              </div>
+              <span class="live-badge" id="bidding-system-badge">Loading</span>
+            </div>
+
+            <div class="opponent-mode-picker" role="group" aria-label="Local bot bidding system">
+              <button type="button" id="bidding-system-tdsl" data-bidding-system="brill_jps_diff" class="is-selected" aria-pressed="true">Brill JPS Diff</button>
+              <button type="button" id="bidding-system-ben" data-bidding-system="ben_hybrid" aria-pressed="false">BEN / Hybrid</button>
+            </div>
+
+            <p class="research-status" id="bidding-system-detail">Loading <code>brill_jps_diff.tdsl</code> from <a href="https://github.com/ed2k/bid/blob/main/system/brill_jps_diff.tdsl" target="_blank" rel="noopener noreferrer">ed2k/bid</a>…</p>
+          </section>
+
           <details class="panel research-panel" open>
             <summary>
               <span><span class="eyebrow">Private research</span><strong>Hybrid engine</strong></span>
@@ -239,7 +325,7 @@
               </div>
             </div>
             <ol class="bot-decision-log" id="bot-decision-log" role="log" aria-live="polite" aria-label="Bot model decisions"></ol>
-            <p class="bot-log-note">Hybrid scores blend neural candidates with solver/search value. Heuristic fallbacks do not produce candidate scores.</p>
+            <p class="bot-log-note">Hybrid scores blend neural candidates with solver/search value. Remote Seat API errors pause the turn and log full request/response diagnostics here without auto-falling back.</p>
           </section>
         </aside>
       </main>

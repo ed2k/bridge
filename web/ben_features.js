@@ -48,12 +48,20 @@ function roundFloat16(value) {
   return (sign ? -1 : 1) * 2 ** (halfExponent - 15) * (1 + halfMantissa / 1024);
 }
 
+function benSuit(cardId) {
+  return 3 - Math.floor(cardId / 13);
+}
+
+function benRank(cardId) {
+  return 12 - (cardId % 13);
+}
+
 export function card52to32(cardId) {
-  return Math.floor(cardId / 13) * 8 + Math.min(7, cardId % 13);
+  return benSuit(cardId) * 8 + Math.min(7, benRank(cardId));
 }
 
 export function card52to24(cardId) {
-  return Math.floor(cardId / 13) * 6 + Math.min(5, cardId % 13);
+  return benSuit(cardId) * 6 + Math.min(5, benRank(cardId));
 }
 
 export function encodeHand(cards, cardCount = 32) {
@@ -61,8 +69,8 @@ export function encodeHand(cards, cardCount = 32) {
   const perSuit = cardCount / 4;
   const encoded = new Float32Array(cardCount);
   for (const card of cards) {
-    const suit = Math.floor(card / 13);
-    const rank = card % 13;
+    const suit = benSuit(card);
+    const rank = benRank(card);
     encoded[suit * perSuit + Math.min(perSuit - 1, rank)] += 1;
   }
   return encoded;
@@ -294,11 +302,11 @@ function neuralCardScore(card, scores, trick, trickHistory) {
   const score = scores[card52to32(card)] ?? 0;
   if (trick.length > 0 || trickHistory.length <= 8) return score;
   const suit = Math.floor(card / 13);
-  const rank = card % 13;
+  const rank = benRank(card);
   let higherCards = rank;
   for (const completed of trickHistory) {
     for (const play of completed.cards) {
-      if (Math.floor(play.card / 13) === suit && play.card % 13 < rank) higherCards -= 1;
+      if (Math.floor(play.card / 13) === suit && benRank(play.card) < rank) higherCards -= 1;
     }
   }
   return higherCards === 0 ? Math.max(score, 0.5) : score;
