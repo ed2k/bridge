@@ -284,16 +284,25 @@
         } else if (bidsBySeat[seat].length === 0) {
           // Never entered auction
           if (highest.seat % 2 !== side) {
-            if (hcp >= 13) logL -= (hcp - 12) * 0.45;
+            const trapPass = highest.level === 1 && highest.denomination < 4 && shape[highest.denomination] >= 4;
+            const passHcpCap = trapPass ? 16 : 13;
+            if (hcp >= passHcpCap) logL -= (hcp - (passHcpCap - 1)) * 0.45;
           } else {
             const cap = 7 + highest.level * 2;
             if (hcp > cap) logL -= (hcp - cap) * 0.35;
           }
         }
       } else if (call.type === "double") {
-        if (hcp < 11) logL -= (11 - hcp) * 0.55;
-        if (highest && highest.denomination < 4 && highest.level <= 2 && shape[highest.denomination] >= 4) {
-          logL -= 0.9;
+        const isOneLevelTko = highest && highest.denomination < 4 && highest.level === 1 && bidsBySeat[seat].length === 0;
+        if (isOneLevelTko) {
+          if (hcp < 12) logL -= (12 - hcp) * 0.8;
+          if (shape[highest.denomination] >= 4) logL -= 1.4;
+          else if (shape[highest.denomination] === 3) logL -= 0.4;
+        } else {
+          if (hcp < 11) logL -= (11 - hcp) * 0.55;
+          if (highest && highest.denomination < 4 && highest.level <= 2 && shape[highest.denomination] >= 4) {
+            logL -= 0.9;
+          }
         }
         passes = 0;
       } else if (call.type === "redouble") {
@@ -327,7 +336,7 @@
   }
 
   function playLogLikelihood(fullWorld, context) {
-    if (!context.contract || context.contract.denomination !== 4) return 0;
+    if (!context.contract) return 0;
     const history = context.trickHistory || [];
     const currentTrick = context.trick || [];
     const firstTrick = history.length ? history[0].cards : currentTrick;
@@ -342,6 +351,32 @@
       .filter((card) => cardSuit(card) === suit)
       .map((card) => cardRank(card));
     const has = (targetRank) => suitRanks.includes(targetRank);
+
+    // Suit-contract opening-lead inference (non-trump side-suit leads)
+    if (context.contract.denomination < 4) {
+      if (suit === context.contract.denomination) return 0;
+      if (rank === 14) {
+        if (has(13) || suitRanks.length === 1) logL += 0.8;
+        else logL -= 0.7;
+      } else if (rank === 13) {
+        if (has(12) || has(14)) logL += 1.0;
+        else logL -= 1.2;
+      } else if (rank === 12) {
+        if (has(13)) logL -= 1.8;
+        if (has(11)) logL += 0.8;
+      } else if (rank <= 9) {
+        // Underleading Ace or KQ against a suit contract is rare
+        if (has(14)) logL -= 1.4;
+        if (has(13) && has(12)) logL -= 1.5;
+        // Singleton or top-of-doubleton lead for a ruff
+        if (suitRanks.length === 1) {
+          logL += 0.95;
+        } else if (suitRanks.length === 2 && suitRanks.every((r) => r <= rank)) {
+          logL += 0.4;
+        }
+      }
+      return logL;
+    }
 
     // NT opening honor-lead inference
     if (rank === 12) {
@@ -452,15 +487,37 @@
       combinationCount *= combinations;
       remaining -= count;
     }
-    const canEnumerate = deck.length <= 14 && combinationCount <= combinationLimit && seats.length <= 3;
-    if (canEnumerate) {
-      const enumerated = enumerateWorlds(deck, seats, counts, visible, combinationLimit).filter(validWorld);
-      if (enumerated.length) return enumerated.map((world) => ({ world, exact: true }));
-    }
-
     const target = clamp(Math.round(options.samples || 12), 1, 32);
     const playedBySeat = context.phase === "play" ? playedCardsBySeat(context) : null;
     const hasAuction = (context.auctionLog || []).some((call) => ["bid", "pass", "double", "redouble"].includes(call.type));
+
+    const canEnumerate = deck.length <= 14 && combinationCount <= combinationLimit && seats.length <= 3;
+    if (canEnumerate) {
+      const enumerated = enumerateWorlds(deck, seats, counts, visible, combinationLimit).filter(validWorld);
+      if (enumerated.length) {
+        if (hasAuction) {
+          const scored = enumerated.map((world) => {
+            const fullWorld = playedBySeat
+              ? world.map((hand, seat) => [...hand, ...playedBySeat[seat]])
+              : world;
+            const logL = auctionLogLikelihood(fullWorld, context)
+              + (context.phase === "play" ? playLogLikelihood(fullWorld, context) : 0);
+            return { world, logL };
+          });
+          scored.sort((left, right) => right.logL - left.logL);
+          const maxLogL = scored[0].logL;
+          const capLimit = deck.length <= 10 ? 128 : Math.max(64, target * 3);
+          const cap = Math.min(scored.length, capLimit);
+          return scored.slice(0, cap).map((item) => ({
+            world: item.world,
+            exact: true,
+            weight: Math.exp(clamp((item.logL - maxLogL) * 0.45, -6, 0)),
+          }));
+        }
+        return enumerated.map((world) => ({ world, exact: true, weight: 1 }));
+      }
+    }
+
     const seen = new Set();
 
     if (hasAuction) {
@@ -984,7 +1041,17 @@
     if (evaluated.every((candidate) => candidate.searchScore == null) && (options.dds || options.pimc)) {
       throw new Error(`Hybrid play search failed after ${errors} solver errors${lastError ? `: ${lastError.message}` : "."}`);
     }
-    const ranked = combineCandidates(evaluated, options);
+    const isOpeningLead = (context.trickHistory?.length ?? 0) === 0 && (context.trick?.length ?? 0) === 0;
+    const exactAll = samples.length > 0 && samples.every((sample) => sample.exact) && ddsSolves >= samples.length;
+    const playOptions = ddsSolves > 0
+      ? {
+          ...options,
+          searchWeight: isOpeningLead
+            ? Math.min(Number(options.searchWeight ?? 0.78), 0.75)
+            : Math.max(Number(options.searchWeight ?? 0.78), exactAll ? 0.94 : 0.90),
+        }
+      : options;
+    const ranked = combineCandidates(evaluated, playOptions);
     return {
       selected: ranked[0].card,
       candidates: ranked,
