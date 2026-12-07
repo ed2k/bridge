@@ -190,11 +190,63 @@
           } else if (denom === 4 && level === 1) {
             logL -= Math.pow(hcp - 16.5, 2) / 4.0;
             if (!semiBalanced) logL -= 1.6;
+            if (highest && highest.denomination < 4) {
+              const oppRanks = (world[seat] || [])
+                .filter((card) => cardSuit(card) === highest.denomination)
+                .map((card) => cardRank(card));
+              const hasStop = oppRanks.includes(14)
+                || (oppRanks.includes(13) && oppRanks.length >= 2)
+                || (oppRanks.includes(12) && oppRanks.length >= 3)
+                || (oppRanks.includes(11) && oppRanks.length >= 4);
+              if (!hasStop) logL -= 1.4;
+            }
+          } else if (denom === 4 && level >= 2) {
+            // Natural 2NT/3NT overcall (e.g. 3NT over Weak Two or preempt)
+            if (level === 2) {
+              logL -= Math.pow(hcp - 19.5, 2) / 4.5;
+              if (!semiBalanced) logL -= 1.4;
+            } else {
+              if (hcp < 16) logL -= (16 - hcp) * 0.7;
+              else if (hcp > 22) logL -= (hcp - 22) * 0.45;
+            }
+            if (highest && highest.denomination < 4) {
+              const oppRanks = (world[seat] || [])
+                .filter((card) => cardSuit(card) === highest.denomination)
+                .map((card) => cardRank(card));
+              const len = oppRanks.length;
+              const hasA = oppRanks.includes(14);
+              const hasK = oppRanks.includes(13);
+              const hasQ = oppRanks.includes(12);
+              const hasJ = oppRanks.includes(11);
+              const basicStop = hasA || (hasK && len >= 2) || (hasQ && len >= 3) || (hasJ && len >= 4);
+              const solidStop = (hasA && (hasK || hasQ || (hasJ && len >= 3)))
+                || (hasK && hasQ && len >= 2)
+                || (hasK && hasJ && len >= 3);
+              if (!basicStop) {
+                logL -= level >= 3 ? 3.2 : 2.2;
+              } else if (level >= 3) {
+                if (solidStop) logL += 0.7;
+                else if (!hasA && len <= 2) logL -= 1.2;
+              }
+            }
           } else if (denom < 4) {
-            const minHcp = level === 1 ? 8 : 10;
-            if (hcp < minHcp) logL -= (minHcp - hcp) * 0.45;
-            if (shape[denom] <= 3) logL -= 2.4;
-            else if (shape[denom] === 4) logL -= 1.0;
+            const minLegalLevel = highest
+              ? (denom > highest.denomination ? highest.level : highest.level + 1)
+              : 1;
+            const jumpLevels = level - minLegalLevel;
+            if (jumpLevels >= 1) {
+              // Weak / preemptive jump overcall (2-level 6+, 3-level 7+, 4-level 8+ cards, weak HCP)
+              const expectedLen = level >= 4 ? 8 : level === 3 ? 7 : 6;
+              if (shape[denom] < expectedLen) logL -= (expectedLen - shape[denom]) * 1.4;
+              else logL += 0.6;
+              if (hcp > 11) logL -= (hcp - 11) * 0.65;
+              else if (hcp < 3) logL -= (3 - hcp) * 0.3;
+            } else {
+              const minHcp = level === 1 ? 8 : 10;
+              if (hcp < minHcp) logL -= (minHcp - hcp) * 0.45;
+              if (shape[denom] <= 3) logL -= 2.4;
+              else if (shape[denom] === 4) logL -= 1.0;
+            }
           }
         } else {
           const partnerOpenedNt = Boolean(
@@ -352,70 +404,275 @@
       .map((card) => cardRank(card));
     const has = (targetRank) => suitRanks.includes(targetRank);
 
+    const trump = context.contract.denomination;
+    const isNt = trump === 4;
+    const declSide = context.contract.seat % 2;
+    const dummySeat = (context.contract.seat + 2) % 4;
+
     // Suit-contract opening-lead inference (non-trump side-suit leads)
-    if (context.contract.denomination < 4) {
-      if (suit === context.contract.denomination) return 0;
-      if (rank === 14) {
-        if (has(13) || suitRanks.length === 1) logL += 0.8;
-        else logL -= 0.7;
-      } else if (rank === 13) {
-        if (has(12) || has(14)) logL += 1.0;
-        else logL -= 1.2;
-      } else if (rank === 12) {
-        if (has(13)) logL -= 1.8;
-        if (has(11)) logL += 0.8;
-      } else if (rank <= 9) {
-        // Underleading Ace or KQ against a suit contract is rare
-        if (has(14)) logL -= 1.4;
-        if (has(13) && has(12)) logL -= 1.5;
-        // Singleton or top-of-doubleton lead for a ruff
-        if (suitRanks.length === 1) {
-          logL += 0.95;
-        } else if (suitRanks.length === 2 && suitRanks.every((r) => r <= rank)) {
-          logL += 0.4;
-        }
-      }
-      return logL;
-    }
-
-    // NT opening honor-lead inference
-    if (rank === 12) {
-      if (has(13)) logL -= 2.4;
-      if (has(11)) logL += 0.9;
-      else logL -= 0.8;
-      if (has(14) && !has(11)) logL -= 1.4;
-    } else if (rank === 11) {
-      if (has(12)) logL -= 2.2;
-      if (has(10)) logL += 0.7;
-    } else if (rank === 13) {
-      if (has(12)) logL += 1.0;
-      else if (has(14)) logL += 0.7;
-      else logL -= 1.2;
-    } else if (rank === 14) {
-      if (has(13)) logL += 1.0;
-      else if (suitRanks.length < 5) logL -= 0.8;
-    }
-
-    // Trick-2 same-suit honor continuation (e.g., Q then J strongly denies A)
-    const secondTrick = history.length >= 2
-      ? history[1].cards
-      : (history.length === 1 ? currentTrick : null);
-    if (secondTrick?.length) {
-      const t2Lead = secondTrick[0];
-      if (t2Lead.seat === leader && cardSuit(t2Lead.card) === suit) {
-        const rank2 = cardRank(t2Lead.card);
-        if (rank === 12 && rank2 === 11) {
-          if (has(14)) logL -= 3.2;
-          if (has(10)) logL += 1.0;
-          if (suitRanks.length >= 4) logL += 0.8;
-          else logL -= 1.0;
-        } else if (rank === 13 && rank2 === 12) {
-          if (has(14) && !has(11)) logL -= 1.4;
+    if (!isNt) {
+      if (suit !== trump) {
+        if (rank === 14) {
+          if (has(13) || suitRanks.length === 1) logL += 0.8;
+          else logL -= 0.7;
+        } else if (rank === 13) {
+          if (has(12) || has(14)) logL += 1.0;
+          else if (suitRanks.length === 1) logL += 1.5;
+          else if (suitRanks.length === 2) logL += 0.5;
+          else logL -= 1.2;
+        } else if (rank === 12) {
+          if (has(13)) logL -= 1.8;
           if (has(11)) logL += 0.8;
-          if (suitRanks.length >= 4) logL += 0.6;
+        } else if (rank <= 9) {
+          // Underleading Ace or KQ against a suit contract is rare
+          if (has(14)) logL -= 1.4;
+          if (has(13) && has(12)) logL -= 1.5;
+          // Singleton or top-of-doubleton lead for a ruff
+          if (suitRanks.length === 1) {
+            logL += 0.95;
+          } else if (suitRanks.length === 2 && suitRanks.every((r) => r <= rank)) {
+            logL += 0.4;
+          }
+        }
+      }
+    } else {
+      // NT opening honor-lead inference
+      if (rank === 12) {
+        if (has(13)) logL -= 2.4;
+        if (has(11)) logL += 0.9;
+        else logL -= 0.8;
+        if (has(14) && !has(11)) logL -= 1.4;
+      } else if (rank === 11) {
+        if (has(12)) logL -= 2.2;
+        if (has(10)) logL += 0.7;
+      } else if (rank === 13) {
+        if (has(12)) logL += 1.0;
+        else if (has(14)) logL += 0.7;
+        else logL -= 1.2;
+      } else if (rank === 14) {
+        if (has(13)) logL += 1.0;
+        else if (suitRanks.length < 5) logL -= 0.8;
+      } else if (rank <= 9) {
+        const declBidLedSuit = (context.auctionLog || []).some(
+          (call) => call.type === "bid" && call.seat % 2 === declSide && call.denomination === suit && call.level <= 3,
+        );
+        const higherCount = suitRanks.filter((r) => r > rank).length;
+        const topHonors = suitRanks.filter((r) => r >= 11).length;
+        const majorHonor = has(14) || has(13) || has(12);
+        const isFourthBestCandidate = (rank <= 7 && !declBidLedSuit) || higherCount === 3;
+        if (isFourthBestCandidate && higherCount >= 2) {
+          if (suitRanks.length >= 4) {
+            logL += 0.85;
+            if (suitRanks.length >= 5) logL += 0.3;
+          }
+          if (higherCount === 3) logL += 0.65;
+          else if (higherCount >= 5) logL -= 0.7;
+          if (majorHonor) logL += 0.7;
+          else if (topHonors >= 1) logL += 0.25;
+          else logL -= 0.55;
+        } else if (rank >= 8 && higherCount <= 1) {
+          // Passive / top-of-nothing / MUD lead (e.g. 8 from 982): favors <= 3 cards without major honor
+          if (suitRanks.length <= 3) logL += 0.45;
+          else if (suitRanks.length >= 5) logL -= 0.75;
+          if (majorHonor) logL -= 0.75;
+        } else if (rank <= 7 && !declBidLedSuit) {
+          if (suitRanks.length <= 2) logL -= 0.9;
+        }
+      }
+
+      // Unled partner-suit inference against NT: if partner bid a natural suit and leader led another suit,
+      // leader rarely holds 3+ cards or 2 cards with an honor in partner's suit.
+      const partner = (leader + 2) % 4;
+      let partnerNaturalSuit = null;
+      let leaderOpenedNt = false;
+      for (const call of context.auctionLog || []) {
+        if (call.type !== "bid") continue;
+        if (call.seat === leader && call.denomination === 4 && call.level <= 2) {
+          leaderOpenedNt = true;
+        }
+        if (call.seat === partner && call.denomination < 4 && call.level <= 3) {
+          const isArtificial2C = call.level === 2 && call.denomination === 0;
+          if (!leaderOpenedNt && !isArtificial2C) {
+            partnerNaturalSuit = call.denomination;
+            break;
+          }
+        }
+      }
+      if (partnerNaturalSuit != null && partnerNaturalSuit !== suit) {
+        const partnerSuitRanks = (fullWorld[leader] || [])
+          .filter((card) => cardSuit(card) === partnerNaturalSuit)
+          .map((card) => cardRank(card));
+        if (partnerSuitRanks.length >= 3) {
+          logL -= 1.8;
+        } else if (partnerSuitRanks.length === 2) {
+          const hasHonor = partnerSuitRanks.some((r) => r >= 11);
+          logL -= hasHonor ? 1.6 : 0.7;
+        } else if (partnerSuitRanks.length <= 1) {
+          logL += 0.6;
+        }
+      }
+
+      // Trick-2 same-suit honor continuation (e.g., Q then J strongly denies A)
+      const secondTrick = history.length >= 2
+        ? history[1].cards
+        : (history.length === 1 ? currentTrick : null);
+      if (secondTrick?.length) {
+        const t2Lead = secondTrick[0];
+        if (t2Lead.seat === leader && cardSuit(t2Lead.card) === suit) {
+          const rank2 = cardRank(t2Lead.card);
+          if (rank === 12 && rank2 === 11) {
+            if (has(14)) logL -= 3.2;
+            if (has(10)) logL += 1.0;
+            if (suitRanks.length >= 4) logL += 0.8;
+            else logL -= 1.0;
+          } else if (rank === 13 && rank2 === 12) {
+            if (has(14) && !has(11)) logL -= 1.4;
+            if (has(11)) logL += 0.8;
+            if (suitRanks.length >= 4) logL += 0.6;
+          }
         }
       }
     }
+
+    // Mid-hand card-reading across played tricks (cheapest winner, 3rd-hand touching honors,
+    // NT honor leads, and NT defensive switches).
+    const allTricks = [
+      ...history.map((trick) => trick.cards || []),
+      ...(currentTrick.length ? [currentTrick] : []),
+    ];
+    const seenBySeat = [new Set(), new Set(), new Set(), new Set()];
+    const ledSuits = new Set();
+    const isHidden = (seat) => !context.visibleHands?.[seat] && seat !== context.seat && seat !== dummySeat;
+    const heldAtTrick = (seat, targetSuit) => (fullWorld[seat] || [])
+      .filter((card) => cardSuit(card) === targetSuit && !seenBySeat[seat].has(card))
+      .map((card) => cardRank(card));
+
+    const maxTricksToScan = Math.min(allTricks.length, 8);
+    for (let ti = 0; ti < maxTricksToScan; ti += 1) {
+      const plays = allTricks[ti];
+      if (!plays.length) continue;
+      const leadPlay = plays[0];
+      const leadSuit = cardSuit(leadPlay.card);
+      const leadRank = cardRank(leadPlay.card);
+      const leadSeat = leadPlay.seat;
+
+      // 1. Mid-hand fresh-suit honor leads & defensive low-card switches (NT and suit contracts)
+      if (ti >= 1 && !ledSuits.has(leadSuit) && isHidden(leadSeat)) {
+        const remRanks = heldAtTrick(leadSeat, leadSuit);
+        if (isNt) {
+          if (leadRank === 13 && remRanks.length >= 2) {
+            if (remRanks.includes(12)) logL += 1.3;
+            else if (remRanks.includes(11)) logL += 0.4;
+            else if (!remRanks.includes(14)) logL -= 1.6;
+          } else if (leadRank === 12 && remRanks.length >= 2) {
+            if (remRanks.includes(13)) logL -= 1.8;
+            if (remRanks.includes(11)) logL += 1.0;
+            else if (!remRanks.includes(10)) logL -= 0.8;
+          } else if (leadSeat % 2 !== declSide && leadRank <= 7) {
+            const higher = remRanks.filter((r) => r > leadRank).length;
+            const hasMajor = remRanks.some((r) => r >= 12);
+            const hasHonor = remRanks.some((r) => r >= 11);
+            if (remRanks.length >= 4 && hasHonor) {
+              logL += 1.1;
+              if (hasMajor) logL += 0.35;
+            } else if (remRanks.length === 3 && hasMajor && higher >= 1) {
+              logL += 0.3;
+            } else if (remRanks.length <= 2) {
+              logL -= 1.2;
+            } else if (!hasHonor) {
+              logL -= 0.7;
+            }
+          }
+        } else if (leadSuit !== trump && leadSeat % 2 !== declSide && ti <= 5) {
+          // Suit-contract defensive fresh side-suit switch:
+          // Early low-card switch (especially into dummy's visible honor strength) strongly suggests
+          // a singleton or doubleton looking for a ruff, rather than underleading an unsupported Ace/King.
+          const dummyRanks = heldAtTrick(dummySeat, leadSuit);
+          const dummyHasStrongHonor = dummyRanks.some((r) => r >= 12)
+            || dummyRanks.filter((r) => r >= 11).length >= 2;
+          if (leadRank === 13 && remRanks.length >= 2) {
+            if (remRanks.includes(12) || remRanks.includes(14)) logL += 1.0;
+            else logL -= 1.2;
+          } else if (leadRank === 12 && remRanks.length >= 2) {
+            if (remRanks.includes(13)) logL -= 1.8;
+            if (remRanks.includes(11)) logL += 0.9;
+          } else if (leadRank <= 10) {
+            if (remRanks.includes(14)) logL -= 1.5;
+            if (remRanks.includes(13) && remRanks.includes(12)) logL -= 1.6;
+            if (remRanks.length === 1) {
+              logL += dummyHasStrongHonor ? 2.1 : 1.3;
+            } else if (remRanks.length === 2 && remRanks.every((r) => r <= leadRank)) {
+              logL += dummyHasStrongHonor ? 0.65 : 0.35;
+            } else if (dummyHasStrongHonor && remRanks.length >= 3) {
+              if (remRanks.includes(13)) logL -= 1.4;
+              else logL -= 0.45;
+            }
+          }
+        }
+      }
+
+      // 2. Third-hand lowest-of-touching-honors inference
+      if (plays.length >= 3) {
+        const p2 = plays[1];
+        const p3 = plays[2];
+        const r3 = cardRank(p3.card);
+        if (cardSuit(p3.card) === leadSuit && isHidden(p3.seat) && r3 >= 11 && r3 <= 13) {
+          const p2Below = cardSuit(p2.card) !== leadSuit || cardRank(p2.card) < r3 - 1;
+          if (leadRank < r3 && p2Below) {
+            if (heldAtTrick(p3.seat, leadSuit).includes(r3 - 1)) {
+              logL -= 1.6;
+            }
+          }
+        }
+      }
+
+      // 3. Fourth-hand cheapest-winner & finesse-loss inferences
+      if (plays.length === 4) {
+        const p4 = plays[3];
+        const r4 = cardRank(p4.card);
+        if (cardSuit(p4.card) === leadSuit && isHidden(p4.seat)) {
+          const ruffed = !isNt && trump !== leadSuit && plays.slice(0, 3).some((p) => cardSuit(p.card) === trump);
+          if (!ruffed) {
+            let maxPrev = 0;
+            let maxPrevSeat = -1;
+            for (let pi = 0; pi < 3; pi += 1) {
+              if (cardSuit(plays[pi].card) === leadSuit) {
+                const rPrev = cardRank(plays[pi].card);
+                if (rPrev > maxPrev) {
+                  maxPrev = rPrev;
+                  maxPrevSeat = plays[pi].seat;
+                }
+              }
+            }
+            const remRanks4 = heldAtTrick(p4.seat, leadSuit);
+            if (r4 >= 11 && r4 <= 14 && r4 > maxPrev && r4 - 1 > maxPrev) {
+              // 3a. Won cheaply: winning J with K denies Q
+              if (remRanks4.includes(r4 - 1)) {
+                logL -= 2.2;
+              }
+            } else if (r4 < maxPrev && maxPrevSeat >= 0 && maxPrevSeat % 2 !== p4.seat % 2 && maxPrev < 14) {
+              // 3b. Lost to opponent's non-Ace (e.g., 10/J/Q finesse won): 4th hand strongly denies beating honors
+              const higherNonAce = remRanks4.some((r) => r > maxPrev && r < 14);
+              const hasAce = remRanks4.includes(14);
+              if (!isNt && leadSuit === trump) {
+                if (higherNonAce) logL -= 2.8;
+                if (hasAce) logL -= maxPrev >= 9 ? 2.4 : 1.6;
+              } else {
+                if (higherNonAce) logL -= maxPrev >= 9 ? 2.4 : 1.4;
+                if (hasAce) {
+                  if (maxPrev <= 11) logL -= isNt ? 1.1 : 1.7;
+                  else logL -= isNt ? 0.65 : 1.3;
+                }
+              }
+            }
+          }
+        }
+      }
+
+      ledSuits.add(leadSuit);
+      for (const play of plays) seenBySeat[play.seat].add(play.card);
+    }
+
     return logL;
   }
 
@@ -753,7 +1010,7 @@
     return doubled;
   }
 
-  function legalBidIds(auctionLog) {
+  function legalBidIds(auctionLog, seat = null) {
     const calls = (auctionLog || []).filter((call) => ["bid", "pass", "double", "redouble"].includes(call.type));
     const highest = [...calls].reverse().find((call) => call.type === "bid") || null;
     const doubled = doubledState(auctionLog);
@@ -765,8 +1022,10 @@
         }
       }
     }
-    if (highest && doubled === 0) ids.push(3);
-    if (highest && doubled === 1) ids.push(4);
+    const oppHighest = highest && (seat == null || highest.seat % 2 !== seat % 2);
+    const ownHighest = highest && (seat == null || highest.seat % 2 === seat % 2);
+    if (oppHighest && doubled === 0) ids.push(3);
+    if (ownHighest && doubled === 1) ids.push(4);
     return ids;
   }
 
@@ -774,7 +1033,7 @@
     const { hcp, shape } = handMetrics(hand);
     const calls = (auctionLog || []).filter((call) => ["bid", "pass", "double", "redouble"].includes(call.type));
     const highest = [...calls].reverse().find((call) => call.type === "bid") || null;
-    const legal = legalBidIds(auctionLog);
+    const legal = legalBidIds(auctionLog, seat);
     if (!highest) {
       if (hcp >= 15 && hcp <= 17 && Math.max(...shape) <= 5 && Math.min(...shape) >= 2) return actionForBidId(9);
       if (hcp >= 12) {
@@ -948,6 +1207,7 @@
       if (performance.now() >= deadline) break;
       const world = sample.world;
       const weight = sample.weight ?? 1;
+      let worldSolvedByDds = false;
       if (options.dds && dds) {
         try {
           const pbn = dds.toPbn(world);
@@ -958,6 +1218,7 @@
             trick: context.trick || [],
           }, ddsTimeBudget(deadline));
           ddsSolves += 1;
+          worldSolvedByDds = true;
           const past = (context.trickHistory || []).filter((trick) => trick.winner % 2 === context.declarer % 2).length;
           candidates.forEach((candidate, index) => {
             const sideScore = scores[candidate.card];
@@ -976,7 +1237,7 @@
           dds = null;
         }
       }
-      if (options.pimc) {
+      if (options.pimc && !worldSolvedByDds) {
         for (let index = 0; index < candidates.length; index += 1) {
           if (performance.now() >= deadline) break;
           const playouts = clamp(Math.round(options.playouts || 1), 1, 4);
@@ -1031,10 +1292,10 @@
       const goalGap = Math.max(0, bestGoal - item.goalProbability);
       const scoreComponent = Math.exp(-scoreGap / 200);
       const trickComponent = Math.exp(-trickGap * 1.1);
-      const goalComponent = clamp(1 - goalGap * 1.2, 0, 1);
+      const goalComponent = Math.exp(-goalGap * 3.0);
       return {
         ...item,
-        searchScore: clamp(0.60 * scoreComponent + 0.25 * trickComponent + 0.15 * goalComponent, 0, 1),
+        searchScore: clamp(0.65 * scoreComponent + 0.25 * goalComponent + 0.10 * trickComponent, 0, 1),
       };
     });
 
@@ -1043,11 +1304,12 @@
     }
     const isOpeningLead = (context.trickHistory?.length ?? 0) === 0 && (context.trick?.length ?? 0) === 0;
     const exactAll = samples.length > 0 && samples.every((sample) => sample.exact) && ddsSolves >= samples.length;
+    const openingLeadCap = ddsSolves < 10 ? 0.45 + 0.03 * ddsSolves : 0.75;
     const playOptions = ddsSolves > 0
       ? {
           ...options,
           searchWeight: isOpeningLead
-            ? Math.min(Number(options.searchWeight ?? 0.78), 0.75)
+            ? Math.min(Number(options.searchWeight ?? 0.78), openingLeadCap)
             : Math.max(Number(options.searchWeight ?? 0.78), exactAll ? 0.94 : 0.90),
         }
       : options;
@@ -1071,16 +1333,37 @@
     const started = performance.now();
     const random = mulberry32(request.seed ?? hashString(JSON.stringify(context)));
     const samples = sampleWorlds({ ...context, phase: "bid" }, options, random);
-    const candidates = request.candidates.slice(0, clamp(options.candidateCount || 3, 1, 8));
-    const values = candidates.map(() => ({ scores: [], goals: [], tricks: [] }));
+    const legalSet = new Set(legalBidIds(context.auctionLog, context.seat));
+    const filteredCandidates = request.candidates.filter((candidate) => legalSet.has(candidate.id));
+    const activePool = filteredCandidates.length ? filteredCandidates : request.candidates;
+    const candidates = activePool.slice(0, clamp(options.candidateCount || 3, 1, 8));
+    const neuralProbs = normalizeScores(candidates);
+    const values = candidates.map(() => ({ scores: [], goals: [], tricks: [], weights: [] }));
+    const calls = (context.auctionLog || []).filter((call) => ["bid", "pass", "double", "redouble"].includes(call.type));
+    const highestBid = [...calls].reverse().find((call) => call.type === "bid") || null;
+    const actorHand = context.visibleHands?.[context.seat] || [];
+    const actorMetrics = actorHand.length ? handMetrics(actorHand) : null;
     let ddsSolves = 0;
     let pimcPlayouts = 0;
     let errors = 0;
     let lastError = null;
     let completed = 0;
 
+    const weightedMean = (arr, weights) => {
+      if (!arr.length) return null;
+      let sum = 0;
+      let wSum = 0;
+      for (let i = 0; i < arr.length; i += 1) {
+        const w = weights[i] ?? 1;
+        sum += arr[i] * w;
+        wSum += w;
+      }
+      return wSum > 0 ? sum / wSum : mean(arr);
+    };
+
     for (const sample of samples) {
       if (performance.now() >= deadline) break;
+      const weight = sample.weight ?? 1;
       for (let index = 0; index < candidates.length; index += 1) {
         if (performance.now() >= deadline) break;
         const candidate = candidates[index];
@@ -1107,14 +1390,22 @@
           values[index].scores.push(0);
           values[index].goals.push(0.5);
           values[index].tricks.push(6.5);
+          values[index].weights.push(weight);
           completed += 1;
         } else if (declarerTricks != null) {
           const declarerSide = rollout.contract.seat % 2 === context.seat % 2;
-          const score = scoreContract(rollout.contract, declarerTricks, rollout.doubled || 0, false);
-          values[index].scores.push(declarerSide ? score : -score);
+          const declarerVul = isSideVulnerable(context.vulnerability, rollout.contract.seat);
+          const score = scoreContract(rollout.contract, declarerTricks, rollout.doubled || 0, declarerVul);
           const make = declarerTricks >= rollout.contract.level + 6 ? 1 : 0;
+          let actorScore = declarerSide ? score : -score;
+          // IMP risk asymmetry: doubling a making contract (especially game) costs far more IMPs than setting it gains.
+          if (candidate.id === 3 && !declarerSide && (rollout.doubled || 0) >= 1 && make) {
+            actorScore -= rollout.contract.level >= 3 ? 280 : 180;
+          }
+          values[index].scores.push(actorScore);
           values[index].goals.push(declarerSide ? make : 1 - make);
           values[index].tricks.push(declarerSide ? declarerTricks : 13 - declarerTricks);
+          values[index].weights.push(weight);
           completed += 1;
         }
       }
@@ -1123,12 +1414,28 @@
     const evaluated = candidates.map((candidate, index) => {
       const value = values[index];
       if (!value.scores.length) return { ...candidate, searchScore: null };
+      const expectedScore = weightedMean(value.scores, value.weights);
+      const goalProbability = weightedMean(value.goals, value.weights);
+      const expectedTricks = weightedMean(value.tricks, value.weights);
+      let searchScore = searchUtility(expectedScore, goalProbability, expectedTricks);
+      // Guard against reckless low-HCP penalty doubles of opponent 2-level+ contracts from noisy rollouts.
+      if (candidate.id === 3 && highestBid && highestBid.seat % 2 !== context.seat % 2 && highestBid.level >= 2) {
+        const oppSuitLen = highestBid.denomination < 4 && actorMetrics ? actorMetrics.shape[highestBid.denomination] : 0;
+        const weakPenaltyHand = actorMetrics && actorMetrics.hcp <= 9 && oppSuitLen < 4;
+        const isGameBid = highestBid.level >= 4 || (highestBid.level === 3 && highestBid.denomination === 4);
+        if (weakPenaltyHand && (neuralProbs[index] ?? 0) < 0.45) {
+          searchScore = clamp(searchScore - (isGameBid ? 0.35 : 0.22), 0, 1);
+        } else if (isGameBid && (neuralProbs[index] ?? 0) < 0.55 && goalProbability < 0.78) {
+          const ntGame = highestBid.level === 3 && highestBid.denomination === 4;
+          searchScore = clamp(searchScore - (ntGame ? 0.28 : 0.20), 0, 1);
+        }
+      }
       return {
         ...candidate,
-        expectedScore: mean(value.scores),
-        goalProbability: mean(value.goals),
-        expectedTricks: mean(value.tricks),
-        searchScore: searchUtility(mean(value.scores), mean(value.goals), mean(value.tricks)),
+        expectedScore,
+        goalProbability,
+        expectedTricks,
+        searchScore,
       };
     });
     if (evaluated.every((candidate) => candidate.searchScore == null) && (options.dds || options.pimc)) {

@@ -258,6 +258,10 @@ export function extractTdslFeatures(cards, auctionLog = [], { seat = SOUTH, vuln
 
     controls,
     ace_count: (s.hasAce ? 1 : 0) + (h.hasAce ? 1 : 0) + (d.hasAce ? 1 : 0) + (c.hasAce ? 1 : 0),
+    rkcb_h_kc: (s.hasAce ? 1 : 0) + (h.hasAce ? 1 : 0) + (d.hasAce ? 1 : 0) + (c.hasAce ? 1 : 0) + (h.hasKing ? 1 : 0),
+    rkcb_s_kc: (s.hasAce ? 1 : 0) + (h.hasAce ? 1 : 0) + (d.hasAce ? 1 : 0) + (c.hasAce ? 1 : 0) + (s.hasKing ? 1 : 0),
+    h_has_queen: h.hasQueen,
+    s_has_queen: s.hasQueen,
     king_count: (s.hasKing ? 1 : 0) + (h.hasKing ? 1 : 0) + (d.hasKing ? 1 : 0) + (c.hasKing ? 1 : 0),
     queen_count: (s.hasQueen ? 1 : 0) + (h.hasQueen ? 1 : 0) + (d.hasQueen ? 1 : 0) + (c.hasQueen ? 1 : 0),
     jack_count: (s.hasJack ? 1 : 0) + (h.hasJack ? 1 : 0) + (d.hasJack ? 1 : 0) + (c.hasJack ? 1 : 0),
