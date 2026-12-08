@@ -98,6 +98,16 @@
     const metrics = world.map((hand) => handMetrics(hand));
     const bidsBySeat = [[], [], [], []];
     const partnerSuitBySide = [null, null];
+    const sideDoubled = [false, false];
+    const sideNaturalSuits = [[], []];
+    const sideTransferSuit = [null, null];
+    const hasSuitStopper = (cards, suit) => {
+      const ranks = (cards || []).filter((c) => cardSuit(c) === suit).map((c) => cardRank(c));
+      return ranks.includes(14)
+        || (ranks.includes(13) && ranks.length >= 2)
+        || (ranks.includes(12) && ranks.length >= 3)
+        || (ranks.includes(11) && ranks.length >= 4);
+    };
 
     for (const call of context.auctionLog || []) {
       if (!["bid", "pass", "double", "redouble"].includes(call.type)) continue;
@@ -114,7 +124,12 @@
         const denom = call.denomination; // 0=C,1=D,2=H,3=S,4=NT
         const prevBids = bidsBySeat[seat];
         const isOpening = !highest;
-        const isOvercall = Boolean(highest && highest.seat % 2 !== side && prevBids.length === 0);
+        const isAdvancingDouble = Boolean(
+          highest && highest.seat % 2 !== side && prevBids.length === 0 && sideDoubled[side],
+        );
+        const isOvercall = Boolean(
+          highest && highest.seat % 2 !== side && prevBids.length === 0 && !isAdvancingDouble,
+        );
         const isRebidOwn = denom < 4 && prevBids.some((b) => b.denomination === denom);
         const isPartnerRaise = denom < 4 && !isRebidOwn && partnerSuitBySide[side] === denom;
 
@@ -248,12 +263,47 @@
               else if (shape[denom] === 4) logL -= 1.0;
             }
           }
+        } else if (isAdvancingDouble) {
+          // Advancing partner's takeout double (forced or free response, NOT a direct overcall)
+          const oppSuits = sideNaturalSuits[1 - side];
+          if (denom === 4) {
+            if (level === 1) {
+              // 1NT advance: ~6-10 HCP semi-balanced with stoppers in opponents' bid suits
+              logL -= Math.pow(hcp - 8.5, 2) / 5.0;
+              if (!semiBalanced) logL -= 1.4;
+            } else if (level === 2) {
+              // 2NT advance: ~10-12 HCP invitational with stoppers
+              logL -= Math.pow(hcp - 11.5, 2) / 4.5;
+              if (!semiBalanced) logL -= 1.2;
+            } else {
+              if (hcp < 13) logL -= (13 - hcp) * 0.55;
+            }
+            for (const oppSuit of oppSuits) {
+              if (!hasSuitStopper(world[seat], oppSuit)) logL -= 1.4;
+            }
+          } else {
+            const isCuebid = oppSuits.includes(denom);
+            const minLegalLevel = highest
+              ? (denom > highest.denomination ? highest.level : highest.level + 1)
+              : 1;
+            const jumpLevels = level - minLegalLevel;
+            if (isCuebid) {
+              if (hcp < 10) logL -= (10 - hcp) * 0.55;
+            } else if (jumpLevels >= 1) {
+              // Invitational jump response to takeout double: 9-12 HCP, 4+/5+ suit
+              if (hcp < 9) logL -= (9 - hcp) * 0.5;
+              if (shape[denom] < 4) logL -= (4 - shape[denom]) * 1.4;
+            } else {
+              // Minimum suit advance (can be 0+ HCP if forced, 4+ cards)
+              if (shape[denom] < 4) logL -= (4 - shape[denom]) * 1.4;
+            }
+          }
         } else {
           const partnerOpenedNt = Boolean(
             highest && highest.seat % 2 === side && highest.denomination === 4 && (highest.level === 1 || highest.level === 2),
           );
           const isStayman = partnerOpenedNt && denom === 0 && level === highest.level + 1;
-          const isTransfer = partnerOpenedNt && highest.level === 1 && level === 2 && (denom === 1 || denom === 2);
+          const isTransfer = partnerOpenedNt && ((highest.level === 1 && level === 2) || (highest.level === 2 && level === 3)) && (denom === 1 || denom === 2);
           const isStaymanReply = (
             prevBids.length === 1 &&
             prevBids[0].denomination === 4 &&
@@ -265,6 +315,14 @@
             level === 2 &&
             denom >= 1 &&
             denom <= 3
+          );
+          const isTransferCompletion = Boolean(
+            prevBids.length === 1 &&
+            prevBids[0].denomination === 4 &&
+            (prevBids[0].level === 1 || prevBids[0].level === 2) &&
+            sideTransferSuit[side] != null &&
+            denom === sideTransferSuit[side] &&
+            level === prevBids[0].level + 1,
           );
           const isArtificialAsk = (
             (level === 4 && denom === 0 && highest && highest.seat % 2 === side && highest.denomination === 4) ||
@@ -283,6 +341,12 @@
           } else if (isTransfer) {
             const targetSuit = denom + 1; // 2D -> H(2), 2H -> S(3)
             if (shape[targetSuit] < 5) logL -= (5 - shape[targetSuit]) * 1.6;
+            sideTransferSuit[side] = targetSuit;
+            if (partnerSuitBySide[side] == null) partnerSuitBySide[side] = targetSuit;
+            if (!sideNaturalSuits[side].includes(targetSuit)) sideNaturalSuits[side].push(targetSuit);
+          } else if (isTransferCompletion) {
+            // Forced transfer completion by NT opener (does not promise length; non-superaccept leans <= 3)
+            if (shape[denom] >= 4) logL -= 0.7;
           } else if (isArtificialAsk) {
             // Gerber (4C over partner's NT) or Blackwood / Quantitative 4NT
             if (hcp < 14) logL -= (14 - hcp) * 0.55;
@@ -311,6 +375,16 @@
               logL -= Math.abs(hcp - expected) * 0.35;
             } else if (level === 3) {
               if (hcp < 10) logL -= (10 - hcp) * 0.45;
+              // NT opener bidding 3NT after partner transferred to a 5+ major denies 3+ support and shows unbid stoppers
+              if (prevBids.length >= 1 && prevBids[0].denomination === 4 && sideTransferSuit[side] != null) {
+                const trSuit = sideTransferSuit[side];
+                if (shape[trSuit] >= 3) logL -= (shape[trSuit] - 2) * 2.2;
+                for (let s = 0; s < 4; s += 1) {
+                  if (!sideNaturalSuits[side].includes(s) && !hasSuitStopper(world[seat], s)) {
+                    logL -= 1.3;
+                  }
+                }
+              }
             } else if (level === 4) {
               if (hcp < 15) logL -= (15 - hcp) * 0.55;
             } else if (level === 6) {
@@ -320,11 +394,16 @@
             }
             if (minSuit === 0) logL -= 1.2;
           }
+          if (denom < 4 && !isStayman && !isTransfer && !isTransferCompletion && !isArtificialAsk && !(isStaymanReply && denom === 1)) {
+            if (partnerSuitBySide[side] == null) partnerSuitBySide[side] = denom;
+            if (!sideNaturalSuits[side].includes(denom)) sideNaturalSuits[side].push(denom);
+          }
         }
 
         bidsBySeat[seat].push(call);
-        if (denom < 4 && partnerSuitBySide[side] == null) {
-          partnerSuitBySide[side] = denom;
+        if ((isOpening || isOvercall || isAdvancingDouble || isRebidOwn) && denom < 4 && !(isOpening && level === 2 && denom === 0)) {
+          if (partnerSuitBySide[side] == null) partnerSuitBySide[side] = denom;
+          if (!sideNaturalSuits[side].includes(denom)) sideNaturalSuits[side].push(denom);
         }
         highest = call;
         passes = 0;
@@ -356,6 +435,7 @@
             logL -= 0.9;
           }
         }
+        if (highest && highest.seat % 2 !== side) sideDoubled[side] = true;
         passes = 0;
       } else if (call.type === "redouble") {
         if (hcp < 10) logL -= (10 - hcp) * 0.5;
@@ -452,6 +532,14 @@
       } else if (rank === 14) {
         if (has(13)) logL += 1.0;
         else if (suitRanks.length < 5) logL -= 0.8;
+      } else if (rank === 10) {
+        // Coded 10 / interior-sequence lead against NT: denies Jack (JT9 leads J),
+        // strongly favors QT9x / KT9x interior sequence with 4+ length over short holdings.
+        if (has(11)) logL -= 2.0;
+        if (has(9) && (has(12) || has(13))) logL += 1.5;
+        else if (has(9)) logL += 0.4;
+        if (suitRanks.length >= 4 && (has(12) || has(13))) logL += 0.7;
+        else if (suitRanks.length <= 2) logL -= 0.7;
       } else if (rank <= 9) {
         const declBidLedSuit = (context.auctionLog || []).some(
           (call) => call.type === "bid" && call.seat % 2 === declSide && call.denomination === suit && call.level <= 3,
@@ -1304,7 +1392,7 @@
     }
     const isOpeningLead = (context.trickHistory?.length ?? 0) === 0 && (context.trick?.length ?? 0) === 0;
     const exactAll = samples.length > 0 && samples.every((sample) => sample.exact) && ddsSolves >= samples.length;
-    const openingLeadCap = ddsSolves < 10 ? 0.45 + 0.03 * ddsSolves : 0.75;
+    const openingLeadCap = Math.min(0.52, 0.30 + 0.011 * ddsSolves);
     const playOptions = ddsSolves > 0
       ? {
           ...options,

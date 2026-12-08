@@ -42,7 +42,7 @@ const DENOM_TO_SEAT_CHAR = ["C", "D", "H", "S", "N"];
 const SEAT_CHAR_TO_DENOM = { C: 0, D: 1, H: 2, S: 3, N: 4, NT: 4 };
 
 export const DEFAULT_SEAT_API_URL = "https://brillservice.aalborgdata.dk";
-const REQUEST_TIMEOUT_MS = 15000;
+const REQUEST_TIMEOUT_MS = 45000;
 
 function elapsedSince(started) {
   return Math.max(1, Math.round(performance.now() - started));
