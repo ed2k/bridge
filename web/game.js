@@ -262,6 +262,18 @@ export class BridgeGame {
     if (typeof action?.explanation === "string" && action.explanation.trim()) {
       meta.explanation = action.explanation.trim();
     }
+    if (typeof action?.requires === "string" && action.requires.trim()) {
+      meta.requires = action.requires.trim();
+    }
+    if (typeof action?.means === "string" && action.means.trim()) {
+      meta.means = action.means.trim();
+    }
+    if (typeof action?.ruleSet === "string" && action.ruleSet.trim()) {
+      meta.ruleSet = action.ruleSet.trim();
+    }
+    if (action?.parsedMeaning && typeof action.parsedMeaning === "object") {
+      meta.parsedMeaning = action.parsedMeaning;
+    }
 
     if (action?.type === "pass") {
       this.passes += 1;

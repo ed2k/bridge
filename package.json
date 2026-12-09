@@ -10,6 +10,7 @@
     "lint": "node --check server.js"
   },
   "dependencies": {
+    "@google/genai": "^3.8.0",
     "express": "^4.21.2",
     "onnxruntime-web": "1.31.1"
   }

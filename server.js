@@ -3,11 +3,18 @@ import dns from "node:dns/promises";
 import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  evaluateBidExplanation,
+  evaluateBridgeBidDecision,
+  evaluateBridgeLeadDecision,
+  getAdvisorEnvStatus,
+} from "./decision-advisor.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const app = express();
+app.use(express.json({ limit: "64kb" }));
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = "0.0.0.0";
 const webDir = path.join(__dirname, "web");
@@ -220,6 +227,46 @@ app.get("/api/remote-bot/config", (_req, res) => {
     hasServerToken: Boolean(REMOTE_API_TOKEN && DEFAULT_REMOTE_API_URL),
     allowedHosts: getAllowedHostPatterns(),
   });
+});
+
+app.get("/api/decision-advisor/status", (_req, res) => {
+  res.json(getAdvisorEnvStatus());
+});
+
+app.post("/api/decision-advisor/bid", async (req, res) => {
+  try {
+    const result = await evaluateBridgeBidDecision(req.body || {});
+    return res.json(result);
+  } catch (error) {
+    return res.status(error.statusCode || 500).json({
+      error: error.message || "Decision advisor bid evaluation failed.",
+      code: error.code || null,
+    });
+  }
+});
+
+app.post("/api/decision-advisor/lead", async (req, res) => {
+  try {
+    const result = await evaluateBridgeLeadDecision(req.body || {});
+    return res.json(result);
+  } catch (error) {
+    return res.status(error.statusCode || 500).json({
+      error: error.message || "Decision advisor lead evaluation failed.",
+      code: error.code || null,
+    });
+  }
+});
+
+app.post("/api/decision-advisor/parse-explanation", async (req, res) => {
+  try {
+    const result = await evaluateBidExplanation(req.body || {});
+    return res.json(result);
+  } catch (error) {
+    return res.status(error.statusCode || 500).json({
+      error: error.message || "Decision advisor explanation parsing failed.",
+      code: error.code || null,
+    });
+  }
 });
 
 app.get("/api/remote-bot/:action", async (req, res) => {

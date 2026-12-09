@@ -639,12 +639,41 @@ export class RemoteSeatBot {
     }
 
     const explanation = typeof data.explanation === "string" ? data.explanation.trim() : "";
+    const means = typeof data.means === "string" ? data.means.trim() : "";
+    const requires = typeof data.requires === "string" ? data.requires.trim() : "";
     const alert = Boolean(data.alert);
     const model = typeof data.model === "string" && data.model.trim() ? data.model.trim() : this.engineLabel;
+
+    let parsedMeaning = null;
+    if (!requires && alert && (explanation || means) && typeof fetch === "function" && typeof window !== "undefined") {
+      try {
+        const callLabel = action.type === "bid"
+          ? `${action.level}${["C", "D", "H", "S", "NT"][action.denomination]}`
+          : action.type === "double" ? "X" : action.type === "redouble" ? "XX" : "PASS";
+        const resp = await fetch("/api/decision-advisor/parse-explanation", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            call: callLabel,
+            alert,
+            explanation: means || explanation,
+          }),
+          signal: AbortSignal.timeout(1500),
+        });
+        if (resp.ok) {
+          const parsed = await resp.json();
+          if (parsed?.parsedMeaning) parsedMeaning = parsed.parsedMeaning;
+        }
+      } catch {
+        // Best-effort enrichment; never block bridge play if offline or unconfigured
+      }
+    }
 
     const enrichedAction = {
       ...action,
       ...(explanation ? { explanation } : {}),
+      ...(requires ? { requires } : {}),
+      ...(parsedMeaning ? { parsedMeaning } : {}),
       ...(alert ? { alert } : {}),
     };
 

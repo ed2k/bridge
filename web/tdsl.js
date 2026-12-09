@@ -540,6 +540,190 @@ function computeLegalCallSet(context) {
   return null;
 }
 
+const TDSL_TO_BRILL_FIELD = {
+  hcp: ["hcp", "HCP"],
+  spade_len: ["S", "S"],
+  heart_len: ["H", "H"],
+  diamond_len: ["D", "D"],
+  club_len: ["C", "C"],
+  spade_hcp: ["S_hcp", "S_hcp"],
+  heart_hcp: ["H_hcp", "H_hcp"],
+  diamond_hcp: ["D_hcp", "D_hcp"],
+  club_hcp: ["C_hcp", "C_hcp"],
+  major_hcp: ["major_hcp", "major_hcp"],
+  minor_hcp: ["minor_hcp", "minor_hcp"],
+  s_top2_honors: ["S_top2", "S_top2"],
+  h_top2_honors: ["H_top2", "H_top2"],
+  d_top2_honors: ["D_top2", "D_top2"],
+  c_top2_honors: ["C_top2", "C_top2"],
+  s_top3_honors: ["S_top3", "S_top3"],
+  h_top3_honors: ["H_top3", "H_top3"],
+  d_top3_honors: ["D_top3", "D_top3"],
+  c_top3_honors: ["C_top3", "C_top3"],
+  s_stopper: ["S_stopper", "S_stopper"],
+  h_stopper: ["H_stopper", "H_stopper"],
+  d_stopper: ["D_stopper", "D_stopper"],
+  c_stopper: ["C_stopper", "C_stopper"],
+  controls: ["controls", "controls"],
+  losing_trick_count: ["ltc", "LTC"],
+  total_points: ["tp", "TP"],
+  quick_tricks: ["qt", "QT"],
+  ace_count: ["aces", "aces"],
+  king_count: ["kings", "kings"],
+  queen_count: ["queens", "queens"],
+  void_count: ["voids", "voids"],
+  singleton_count: ["singletons", "singletons"],
+  doubleton_count: ["doubletons", "doubletons"],
+  longest_suit_len: ["longest", "longest"],
+  second_longest_len: ["second_longest", "2nd_longest"],
+  shortest_suit_len: ["shortest", "shortest"],
+  rule20_total: ["rule20", "rule20"],
+  rkcb_h_kc: ["rkcb_H", "rkcb_H"],
+  rkcb_s_kc: ["rkcb_S", "rkcb_S"],
+};
+
+function tdslConditionToBrill(cond) {
+  const { key, op, value } = cond;
+  if (key === "is_balanced") {
+    const want = (op === "==" && value === true) || (op === "!=" && value === false);
+    return { req: want ? "Balanced" : "not Balanced", disp: want ? "Balanced" : "not Balanced" };
+  }
+  if (key === "is_semi_balanced") {
+    const want = (op === "==" && value === true) || (op === "!=" && value === false);
+    return { req: want ? "SemiBalanced" : "not SemiBalanced", disp: want ? "SemiBalanced" : "not SemiBalanced" };
+  }
+  if (key === "is_unbalanced") {
+    const want = (op === "==" && value === true) || (op === "!=" && value === false);
+    return { req: want ? "not SemiBalanced" : "SemiBalanced", disp: want ? "Unbalanced" : "SemiBalanced" };
+  }
+  if (key === "has_void") {
+    const want = (op === "==" && value === true) || (op === "!=" && value === false);
+    return want ? { req: "voids >= 1", disp: "voids >= 1" } : { req: "voids == 0", disp: "voids = 0" };
+  }
+  if (key === "has_singleton") {
+    const want = (op === "==" && value === true) || (op === "!=" && value === false);
+    return want ? { req: "singletons >= 1", disp: "singletons >= 1" } : { req: "singletons == 0", disp: "singletons = 0" };
+  }
+  if (Object.prototype.hasOwnProperty.call(TDSL_TO_BRILL_FIELD, key) && typeof value === "number") {
+    const [reqKey, dispKey] = TDSL_TO_BRILL_FIELD[key];
+    const dispOp = op === "==" ? "=" : op;
+    return { req: `${reqKey} ${op} ${value}`, disp: `${dispKey} ${dispOp} ${value}` };
+  }
+  if (key === "rule_of_21") {
+    const want = (op === "==" && value === true) || (op === "!=" && value === false);
+    return want ? { req: "rule20 >= 21 and qt >= 1.5", disp: "rule20 >= 21, QT >= 1.5" } : null;
+  }
+  // Context/tie-break predicates (e.g., is_vulnerable, s_is_best_major, auction_len) -> omit from pure hand requires
+  if (key === "is_vulnerable" || key === "auction_len" || key === "is_opening" || key.endsWith("_is_longest") || key.endsWith("_is_best_major") || key.endsWith("_is_best_minor")) {
+    return null;
+  }
+  const dispOp = op === "==" ? "=" : op;
+  return { req: `${key} ${op} ${value}`, disp: `${key} ${dispOp} ${value}` };
+}
+
+function inferBrillMeansAndAlert(nodeName, topRule, pathTokens) {
+  const id = String(topRule.ruleId || "").toLowerCase();
+  const node = String(nodeName || "").toLowerCase();
+  const call = topRule.callToken;
+  const nonPassHistory = (pathTokens || []).filter((t) => t !== "PASS");
+
+  if (nonPassHistory.length === 0) {
+    if (call === "PASS") return { means: "No opening bid", alert: false };
+    if (call === "1NT") return { means: "Balanced hand, 15-17 HCP", alert: false };
+    if (call === "2NT") return { means: "Balanced hand, 20-21 HCP", alert: false };
+    if (call === "2C") return { means: "Strong, artificial, forcing", alert: true };
+    if (call === "2D") return { means: "Weak Two (6+ Diamonds)", alert: false };
+    if (call === "2H") return { means: "Weak Two (6+ Hearts)", alert: false };
+    if (call === "2S") return { means: "Weak Two (6+ Spades)", alert: false };
+    if (call === "1S") return { means: "5+ Spades", alert: false };
+    if (call === "1H") return { means: "5+ Hearts", alert: false };
+    if (call === "1D") return { means: "3+ Diamonds", alert: false };
+    if (call === "1C") return { means: "3+ Clubs", alert: false };
+  }
+  if (node.includes("1nt") || (nonPassHistory.length === 1 && nonPassHistory[0] === "1NT")) {
+    if (call === "2C" && (id.includes("stayman") || node === "root" || node.includes("1nt"))) {
+      return { means: "Stayman (4+ major ask)", alert: true };
+    }
+    if (call === "2D" && (id.includes("jacoby") || id.includes("xfer") || id.includes("trans") || node.includes("1nt"))) {
+      return { means: "Jacoby, Transfer to Hearts (5+ Hearts)", alert: true };
+    }
+    if (call === "2H" && (id.includes("jacoby") || id.includes("xfer") || id.includes("trans") || node.includes("1nt"))) {
+      return { means: "Jacoby, Transfer to Spades (5+ Spades)", alert: true };
+    }
+  }
+  if (id.includes("mich") || node.includes("mich")) {
+    return { means: "Michaels Cuebid (5-5 two-suiter)", alert: true };
+  }
+  if (id.includes("unusual") || id.includes("unt")) {
+    return { means: "Unusual 2NT (5-5 two lowest unbid suits)", alert: true };
+  }
+  if (id.includes("splinter")) {
+    return { means: "Splinter (shortness + 4+ trump support)", alert: true };
+  }
+  if (id.includes("rkcb") || (call === "4NT" && id.includes("bw"))) {
+    return { means: "RKCB 1430 keycard ask", alert: true };
+  }
+  if (id.includes("neg") && call === "X") {
+    return { means: "Negative Double", alert: false };
+  }
+  if (id.includes("tko") && call === "X") {
+    return { means: "Takeout Double", alert: false };
+  }
+  return { means: "", alert: false };
+}
+
+function buildBrillTdslExplanation(node, topRule, pathTokens) {
+  const sameCallRules = (node?.rules || []).filter(
+    (r) => !r.isNegative && r.callToken === topRule.callToken,
+  );
+  // Always include the winning rule's exact clause so the hand is guaranteed consistent;
+  // include sibling branches for the same call unless a sibling is an unconditional catch-all TRUE rule.
+  const branchRules = [];
+  const hasSpecific = sameCallRules.some((r) => r.conditions.length > 0);
+  for (const r of sameCallRules) {
+    if (hasSpecific && r.conditions.length === 0 && r !== topRule) continue;
+    branchRules.push(r);
+  }
+  if (!branchRules.includes(topRule)) branchRules.unshift(topRule);
+
+  const reqBranches = [];
+  const dispBranches = [];
+  const seenReq = new Set();
+  for (const r of branchRules) {
+    const mapped = r.conditions.map(tdslConditionToBrill).filter(Boolean);
+    if (!mapped.length) continue;
+    const reqInner = mapped.map((m) => m.req).join(" and ");
+    const dispInner = mapped.map((m) => m.disp).join(", ");
+    if (seenReq.has(reqInner)) continue;
+    seenReq.add(reqInner);
+    reqBranches.push(mapped.length > 1 || branchRules.length > 1 ? `(${reqInner})` : reqInner);
+    dispBranches.push(mapped.length > 1 || branchRules.length > 1 ? `(${dispInner})` : dispInner);
+  }
+
+  const requires = reqBranches.join(" | ");
+  const clauseText = dispBranches.join(" or ");
+  const { means, alert } = inferBrillMeansAndAlert(node?.name || "", topRule, pathTokens);
+
+  let explanation = "";
+  if (alert && means) {
+    explanation = clauseText ? `Artificial - ${means} :: ${clauseText}` : `Artificial - ${means}`;
+  } else if (means) {
+    explanation = clauseText ? `${means} :: ${clauseText}` : means;
+  } else if (clauseText) {
+    explanation = clauseText;
+  } else {
+    explanation = `${topRule.ruleId} [${node?.name || "root"}]`;
+  }
+
+  return {
+    explanation,
+    requires,
+    means,
+    alert,
+    ruleSet: node?.name || "root",
+  };
+}
+
 export function evaluateTdslTree(tree, context) {
   const started = performance.now();
   const historyTokens = auctionLogToTdslTokens(context.auctionLog);
@@ -603,13 +787,15 @@ export function evaluateTdslTree(tree, context) {
 
   const top = winners[0];
   const durationMs = Math.max(1, Math.round(performance.now() - started));
-  const condSummary = top.conditions.length
-    ? top.conditions.map((c) => c.raw).join(", ")
-    : "TRUE";
+  const brillExp = buildBrillTdslExplanation(node, top, pathTokens);
 
   const action = {
     ...top.action,
-    explanation: `${top.ruleId} [${nodeName}]`,
+    explanation: brillExp.explanation,
+    ...(brillExp.requires ? { requires: brillExp.requires } : {}),
+    ...(brillExp.means ? { means: brillExp.means } : {}),
+    ...(brillExp.alert ? { alert: true } : {}),
+    ruleSet: brillExp.ruleSet,
   };
 
   const candidates = winners.slice(0, 4).map((rule) => ({
@@ -637,7 +823,11 @@ export function evaluateTdslTree(tree, context) {
       candidates,
       legalCount: context.legalBidIds?.length ?? 36,
       durationMs,
-      explanation: `${top.ruleId} (p${top.priority}) @ ${nodeName} · IF ${condSummary}`,
+      explanation: brillExp.explanation,
+      requires: brillExp.requires,
+      means: brillExp.means,
+      alert: brillExp.alert,
+      ruleSet: brillExp.ruleSet,
     },
   };
 }

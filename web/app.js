@@ -19,6 +19,7 @@ import {
 import { BridgeBot } from "./bot.js";
 import { DEFAULT_SEAT_API_URL, RemoteSeatBot, validateSeatApiBaseUrl } from "./seat-api.js";
 import { actionForBidId, bidIdForAction } from "./ben_features.js";
+import { auditAuctionExplanations } from "./explanation-audit.js";
 
 const $ = (selector) => document.querySelector(selector);
 const $$ = (selector) => [...document.querySelectorAll(selector)];
@@ -403,15 +404,39 @@ function renderBiddingControls() {
   }
 }
 
+function knownAuditSeats() {
+  if (game.phase === "complete" || game.phase === "passed") {
+    return [NORTH, EAST, SOUTH, WEST];
+  }
+  const seats = [SOUTH];
+  if (game.phase === "playing" && game.dummy !== null) {
+    const dummyRevealed = game.trickHistory.length > 0 || game.trick.length > 0 || game.userIsDeclarer;
+    if (dummyRevealed && !seats.includes(game.dummy)) {
+      seats.push(game.dummy);
+    }
+  }
+  return seats;
+}
+
 function renderLog() {
-  const events = [...game.auctionLog, ...playEvents].slice(-18);
+  const audit = auditAuctionExplanations(game.auctionLog, game.initialHands, knownAuditSeats());
+  const auctionEntries = game.auctionLog.map((event, index) => ({ ...event, _auctionIndex: index }));
+  const events = [...auctionEntries, ...playEvents].slice(-18);
   $("#event-log").innerHTML = events.length
     ? events.map((event) => {
         const seat = event.seat === null ? "—" : SEATS[event.seat][0];
         const alertNote = event.alert || event.explanation
           ? `<span class="log-alert">${event.alert ? "*" : ""}${event.explanation ? ` ${escapeHTML(event.explanation)}` : ""}</span>`
           : "";
-        return `<li data-type="${escapeHTML(event.type)}"><span class="log-seat">${escapeHTML(seat)}</span><span class="log-text">${escapeHTML(event.text)}${alertNote}</span></li>`;
+        const check = event._auctionIndex != null ? audit.byAuctionIndex.get(event._auctionIndex) : null;
+        let checkBadge = "";
+        if (check?.status === "consistent") {
+          checkBadge = `<span class="log-check is-ok" title="${escapeHTML(`Consistent with ${check.actualSummary}`)}">✓</span>`;
+        } else if (check?.status === "inconsistent") {
+          const reason = check.violations.join("; ");
+          checkBadge = `<span class="log-check is-mismatch" title="${escapeHTML(`Inconsistent (${check.actualSummary}): ${reason}`)}">✗ ${escapeHTML(reason)}</span>`;
+        }
+        return `<li data-type="${escapeHTML(event.type)}"><span class="log-seat">${escapeHTML(seat)}</span><span class="log-text">${escapeHTML(event.text)}${alertNote}${checkBadge}</span></li>`;
       }).join("")
     : '<li data-type="end"><span class="log-seat">—</span><span class="log-text">The table is ready.</span></li>';
   const log = $("#event-log");
@@ -909,6 +934,44 @@ function updateResultDialog() {
   $("#result-declarer").textContent = SEATS[result.declarer];
   $("#result-tricks").textContent = `${result.declarerTricks} / ${result.required}`;
   $("#result-side").textContent = awardedSide === 0 ? "North–South" : "East–West";
+
+  const auditEl = $("#result-audit");
+  if (auditEl) {
+    const audit = auditAuctionExplanations(game.auctionLog, game.initialHands, [NORTH, EAST, SOUTH, WEST]);
+    if (audit.checkedCount === 0) {
+      auditEl.hidden = true;
+      auditEl.innerHTML = "";
+    } else {
+      const mismatches = audit.items.filter((item) => item.status === "inconsistent");
+      const statusClass = mismatches.length ? "is-mismatch" : "is-ok";
+      const summaryText = mismatches.length
+        ? `${audit.consistentCount}/${audit.checkedCount} consistent · ${mismatches.length} mismatch${mismatches.length === 1 ? "" : "es"}`
+        : `All ${audit.checkedCount} explained bid${audit.checkedCount === 1 ? "" : "s"} matched actual hands`;
+      const detailList = mismatches.length
+        ? `<ul class="result-audit-list">${mismatches.map((item) => {
+            const seatName = SEATS[item.seat] || "?";
+            const bidText = item.callText || item.text || "";
+            const expText = item.explanation || item.requires || "";
+            return `<li>
+              <div class="result-audit-row">
+                <strong>${escapeHTML(seatName)} ${escapeHTML(bidText)}</strong>
+                <span>${escapeHTML(item.actualSummary)}</span>
+              </div>
+              <div class="result-audit-reason">${escapeHTML(item.violations.join("; "))}</div>
+              ${expText ? `<div class="result-audit-exp">${escapeHTML(expText)}</div>` : ""}
+            </li>`;
+          }).join("")}</ul>`
+        : "";
+      auditEl.hidden = false;
+      auditEl.innerHTML = `
+        <div class="result-audit-head ${statusClass}">
+          <span>Explanation check</span>
+          <strong>${escapeHTML(summaryText)}</strong>
+        </div>
+        ${detailList}
+      `;
+    }
+  }
 
   if (resultShownDeal !== game.dealNumber && !$("#result-dialog").open) {
     resultShownDeal = game.dealNumber;
