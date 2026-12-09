@@ -7,8 +7,8 @@
     <meta name="description" content="Play contract bridge against BEN-powered neural bots running privately in your browser with WebAssembly." />
     <title>Bridge Room — Play Against WASM Bots</title>
     <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg" />
-    <link rel="stylesheet" href="./styles.css?v=8" />
-    <script type="module" src="./app.js?v=8"></script>
+    <link rel="stylesheet" href="./styles.css?v=10" />
+    <script type="module" src="./app.js?v=10"></script>
   </head>
   <body>
     <div class="app-shell">
@@ -37,6 +37,7 @@
             <span class="status-dot" aria-hidden="true"></span>
             <span id="engine-label">Loading bot</span>
           </div>
+          <button class="button button-secondary" id="select-deal" type="button">Select deal</button>
           <button class="button button-quiet" id="new-deal" type="button">New deal</button>
         </div>
       </header>
@@ -45,33 +46,29 @@
         <section class="table-column" aria-label="Bridge table">
           <div class="table-surface">
             <div class="table-grain" aria-hidden="true"></div>
-            <div class="table-watermark" aria-hidden="true">BRIDGE ROOM</div>
 
             <div class="seat seat-north" id="seat-north">
-              <div class="seat-avatar">N</div>
-              <div class="seat-copy">
-                <strong>North</strong>
-                <span class="seat-role">Partner</span>
+              <div class="seat-header">
+                <div class="seat-avatar">N</div>
+                <div class="seat-copy">
+                  <strong>North</strong>
+                  <span class="seat-role">Partner</span>
+                </div>
+                <span class="seat-meta" id="north-meta"></span>
               </div>
-              <div class="mini-hand" id="north-hand" aria-label="North's hand"></div>
+              <div class="suit-hand" id="north-hand" aria-label="North's hand"></div>
             </div>
 
             <div class="seat seat-west" id="seat-west">
-              <div class="seat-avatar">W</div>
-              <div class="seat-copy">
-                <strong>West</strong>
-                <span class="seat-role">Opponent</span>
+              <div class="seat-header">
+                <div class="seat-avatar">W</div>
+                <div class="seat-copy">
+                  <strong>West</strong>
+                  <span class="seat-role">Opponent</span>
+                </div>
+                <span class="seat-meta" id="west-meta"></span>
               </div>
-              <div class="mini-hand" id="west-hand" aria-label="West's hand"></div>
-            </div>
-
-            <div class="seat seat-east" id="seat-east">
-              <div class="seat-avatar">E</div>
-              <div class="seat-copy">
-                <strong>East</strong>
-                <span class="seat-role">Opponent</span>
-              </div>
-              <div class="mini-hand" id="east-hand" aria-label="East's hand"></div>
+              <div class="suit-hand" id="west-hand" aria-label="West's hand"></div>
             </div>
 
             <div class="center-stage">
@@ -84,37 +81,62 @@
               <div class="turn-banner" id="turn-banner" aria-live="polite">Waiting for the deal…</div>
             </div>
 
-            <div class="south-marker" aria-hidden="true">
-              <div class="seat-avatar is-you">S</div>
-              <span>You</span>
+            <div class="seat seat-east" id="seat-east">
+              <div class="seat-header">
+                <div class="seat-avatar">E</div>
+                <div class="seat-copy">
+                  <strong>East</strong>
+                  <span class="seat-role">Opponent</span>
+                </div>
+                <span class="seat-meta" id="east-meta"></span>
+              </div>
+              <div class="suit-hand" id="east-hand" aria-label="East's hand"></div>
+            </div>
+
+            <div class="seat seat-south" id="seat-south">
+              <div class="seat-header">
+                <div class="seat-avatar is-you">S</div>
+                <div class="seat-copy">
+                  <strong>South</strong>
+                  <span class="seat-role">You</span>
+                </div>
+                <span class="seat-meta" id="south-meta"></span>
+              </div>
+              <div class="suit-hand" id="south-hand" aria-label="South's hand"></div>
             </div>
           </div>
 
-          <section class="hand-zone" aria-label="Your cards">
-            <div class="hand-heading">
+          <section class="technique-panel" id="deal-coaching" aria-label="Deal technique guide" hidden>
+            <div class="technique-head">
               <div>
-                <span class="eyebrow">Your hand</span>
-                <h2>South <span class="you-tag">You</span></h2>
+                <div class="technique-meta" id="technique-meta">Practice deal</div>
+                <h2 id="technique-title">Specialized deal</h2>
               </div>
-              <div class="hand-actions">
-                <div class="hand-metrics">
-                  <span><strong id="hcp-value">–</strong> HCP</span>
-                  <span id="shape-value">Dealing…</span>
-                </div>
-                <button class="button button-secondary auto-play-toggle" id="auto-play-south" type="button" aria-pressed="false">Auto play South</button>
+              <div class="technique-actions">
+                <button class="text-button" id="technique-watch-bot" type="button">Watch bot</button>
+                <button class="text-button" id="technique-switch-deal" type="button">Switch deal</button>
               </div>
             </div>
-
-            <div class="dummy-zone" id="dummy-zone" hidden>
-              <div class="dummy-heading">
-                <span>North · dummy</span>
-                <span>You control this hand</span>
-              </div>
-              <div class="card-hand dummy-hand" id="dummy-hand"></div>
+            <p class="technique-summary" id="technique-summary"></p>
+            <div class="technique-live" id="technique-live" aria-live="polite">
+              <span class="technique-live-label">Bot commentary</span>
+              <p id="technique-live-text">Waiting for opening lead…</p>
             </div>
+          </section>
 
-            <div class="card-hand" id="player-hand" aria-label="South's hand"></div>
-            <div class="hand-hint" id="hand-hint">Your cards will appear when the deal is ready.</div>
+          <section class="hand-bar" aria-label="Table controls and hand summary">
+            <div class="hand-bar-info">
+              <div class="hand-bar-metrics">
+                <span>South: <strong id="hcp-value">–</strong> HCP</span>
+                <span aria-hidden="true">·</span>
+                <span id="shape-value">Dealing…</span>
+              </div>
+              <div class="hand-hint" id="hand-hint">Your cards will appear when the deal is ready.</div>
+            </div>
+            <div class="hand-bar-actions">
+              <button class="button button-secondary table-toggle is-active" id="toggle-all-hands" type="button" aria-pressed="true">Show all hands</button>
+              <button class="button button-secondary auto-play-toggle" id="auto-play-south" type="button" aria-pressed="false">Auto play South</button>
+            </div>
           </section>
 
           <div class="session-strip" aria-label="Session information">
@@ -366,8 +388,31 @@
       <div class="result-audit" id="result-audit" hidden></div>
       <div class="result-actions">
         <button class="button button-primary" id="next-deal" type="button">Deal again</button>
-        <button class="button button-secondary" type="button" data-close-dialog="result-dialog">Review table</button>
+        <button class="button button-secondary" id="result-select-deal" type="button">Select deal</button>
+        <button class="button button-ghost" type="button" data-close-dialog="result-dialog">Review table</button>
       </div>
+    </dialog>
+
+    <dialog class="modal deals-modal" id="deals-dialog">
+      <div class="modal-heading">
+        <div>
+          <span class="eyebrow">Practice library</span>
+          <h2>Select a deal</h2>
+        </div>
+        <button class="icon-button" type="button" data-close-dialog="deals-dialog" aria-label="Close deal selector">×</button>
+      </div>
+      <p class="deals-intro">Deal a fresh random hand or choose a specialized technique scenario. On specialized deals, the bot outputs live technique explanations as it plays.</p>
+      <div class="deal-option deal-option-random">
+        <div class="deal-option-copy">
+          <div class="deal-option-meta">Standard table · Full auction · 52-card shuffle</div>
+          <h3>Random new deal</h3>
+          <p>Fresh randomly shuffled cards with standard bidding and full Hybrid DDS/PIMC play.</p>
+        </div>
+        <div class="deal-option-actions">
+          <button class="button button-primary" id="deal-random-play" type="button">Deal random</button>
+        </div>
+      </div>
+      <div class="deals-list" id="specialized-deals-list"></div>
     </dialog>
   </body>
 </html>

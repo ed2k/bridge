@@ -9,7 +9,7 @@ export const DEFAULT_HYBRID_OPTIONS = Object.freeze({
   searchWeight: 0.78,
   pimcWeight: 0.1,
   playouts: 1,
-  maxExactWorlds: 512,
+  maxExactWorlds: 1024,
 });
 
 function clamp(value, minimum, maximum) {

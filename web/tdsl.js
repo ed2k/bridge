@@ -260,8 +260,12 @@ export function extractTdslFeatures(cards, auctionLog = [], { seat = SOUTH, vuln
     ace_count: (s.hasAce ? 1 : 0) + (h.hasAce ? 1 : 0) + (d.hasAce ? 1 : 0) + (c.hasAce ? 1 : 0),
     rkcb_h_kc: (s.hasAce ? 1 : 0) + (h.hasAce ? 1 : 0) + (d.hasAce ? 1 : 0) + (c.hasAce ? 1 : 0) + (h.hasKing ? 1 : 0),
     rkcb_s_kc: (s.hasAce ? 1 : 0) + (h.hasAce ? 1 : 0) + (d.hasAce ? 1 : 0) + (c.hasAce ? 1 : 0) + (s.hasKing ? 1 : 0),
+    rkcb_d_kc: (s.hasAce ? 1 : 0) + (h.hasAce ? 1 : 0) + (d.hasAce ? 1 : 0) + (c.hasAce ? 1 : 0) + (d.hasKing ? 1 : 0),
+    rkcb_c_kc: (s.hasAce ? 1 : 0) + (h.hasAce ? 1 : 0) + (d.hasAce ? 1 : 0) + (c.hasAce ? 1 : 0) + (c.hasKing ? 1 : 0),
     h_has_queen: h.hasQueen,
     s_has_queen: s.hasQueen,
+    d_has_queen: d.hasQueen,
+    c_has_queen: c.hasQueen,
     king_count: (s.hasKing ? 1 : 0) + (h.hasKing ? 1 : 0) + (d.hasKing ? 1 : 0) + (c.hasKing ? 1 : 0),
     queen_count: (s.hasQueen ? 1 : 0) + (h.hasQueen ? 1 : 0) + (d.hasQueen ? 1 : 0) + (c.hasQueen ? 1 : 0),
     jack_count: (s.hasJack ? 1 : 0) + (h.hasJack ? 1 : 0) + (d.hasJack ? 1 : 0) + (c.hasJack ? 1 : 0),
@@ -580,6 +584,8 @@ const TDSL_TO_BRILL_FIELD = {
   rule20_total: ["rule20", "rule20"],
   rkcb_h_kc: ["rkcb_H", "rkcb_H"],
   rkcb_s_kc: ["rkcb_S", "rkcb_S"],
+  rkcb_d_kc: ["rkcb_D", "rkcb_D"],
+  rkcb_c_kc: ["rkcb_C", "rkcb_C"],
 };
 
 function tdslConditionToBrill(cond) {
@@ -676,28 +682,34 @@ function buildBrillTdslExplanation(node, topRule, pathTokens) {
   const sameCallRules = (node?.rules || []).filter(
     (r) => !r.isNegative && r.callToken === topRule.callToken,
   );
-  // Always include the winning rule's exact clause so the hand is guaranteed consistent;
-  // include sibling branches for the same call unless a sibling is an unconditional catch-all TRUE rule.
-  const branchRules = [];
-  const hasSpecific = sameCallRules.some((r) => r.conditions.length > 0);
-  for (const r of sameCallRules) {
-    if (hasSpecific && r.conditions.length === 0 && r !== topRule) continue;
-    branchRules.push(r);
-  }
-  if (!branchRules.includes(topRule)) branchRules.unshift(topRule);
-
+  // If the winning rule has no Brill-mappable conditions (e.g., an unconditional
+  // fallback TRUE rule), do NOT emit stricter sibling branches' `requires`,
+  // because the hand that matched `topRule` may violate those sibling constraints.
+  const topMapped = topRule.conditions.map(tdslConditionToBrill).filter(Boolean);
   const reqBranches = [];
   const dispBranches = [];
-  const seenReq = new Set();
-  for (const r of branchRules) {
-    const mapped = r.conditions.map(tdslConditionToBrill).filter(Boolean);
-    if (!mapped.length) continue;
-    const reqInner = mapped.map((m) => m.req).join(" and ");
-    const dispInner = mapped.map((m) => m.disp).join(", ");
-    if (seenReq.has(reqInner)) continue;
-    seenReq.add(reqInner);
-    reqBranches.push(mapped.length > 1 || branchRules.length > 1 ? `(${reqInner})` : reqInner);
-    dispBranches.push(mapped.length > 1 || branchRules.length > 1 ? `(${dispInner})` : dispInner);
+  if (topMapped.length > 0) {
+    // Always include the winning rule's exact clause so the hand is guaranteed consistent;
+    // include sibling branches for the same call unless a sibling is an unconditional catch-all TRUE rule.
+    const branchRules = [];
+    const hasSpecific = sameCallRules.some((r) => r.conditions.length > 0);
+    for (const r of sameCallRules) {
+      if (hasSpecific && r.conditions.length === 0 && r !== topRule) continue;
+      branchRules.push(r);
+    }
+    if (!branchRules.includes(topRule)) branchRules.unshift(topRule);
+
+    const seenReq = new Set();
+    for (const r of branchRules) {
+      const mapped = r.conditions.map(tdslConditionToBrill).filter(Boolean);
+      if (!mapped.length) continue;
+      const reqInner = mapped.map((m) => m.req).join(" and ");
+      const dispInner = mapped.map((m) => m.disp).join(", ");
+      if (seenReq.has(reqInner)) continue;
+      seenReq.add(reqInner);
+      reqBranches.push(mapped.length > 1 || branchRules.length > 1 ? `(${reqInner})` : reqInner);
+      dispBranches.push(mapped.length > 1 || branchRules.length > 1 ? `(${dispInner})` : dispInner);
+    }
   }
 
   const requires = reqBranches.join(" | ");

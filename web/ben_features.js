@@ -159,8 +159,15 @@ export function encodeAuction({
   const normalizedHcp = roundFloat16((handHcp(hand) - 10) / 4);
   const nsFirst = seat % 2 === 0;
   const systems = nsFirst ? biddingSystem : [biddingSystem[1], biddingSystem[0]];
-  const ourVulnerability = Number(Boolean(vulnerability[seat % 2]));
-  const theirVulnerability = Number(Boolean(vulnerability[(seat + 1) % 2]));
+  let vulPair = [false, false];
+  if (Array.isArray(vulnerability)) {
+    vulPair = [Boolean(vulnerability[0]), Boolean(vulnerability[1])];
+  } else if (typeof vulnerability === "string") {
+    const v = vulnerability.trim().toUpperCase();
+    vulPair = [v === "NS" || v === "BOTH" || v === "ALL", v === "EW" || v === "BOTH" || v === "ALL"];
+  }
+  const ourVulnerability = Number(vulPair[seat % 2]);
+  const theirVulnerability = Number(vulPair[(seat + 1) % 2]);
 
   let bidIndex = seat;
   while (auction[bidIndex] === BID_PAD_START) bidIndex += 4;

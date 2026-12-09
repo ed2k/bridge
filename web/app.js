@@ -20,12 +20,37 @@ import { BridgeBot } from "./bot.js";
 import { DEFAULT_SEAT_API_URL, RemoteSeatBot, validateSeatApiBaseUrl } from "./seat-api.js";
 import { actionForBidId, bidIdForAction } from "./ben_features.js";
 import { auditAuctionExplanations } from "./explanation-audit.js";
+import {
+  SPECIALIZED_DEALS,
+  getSpecializedDeal,
+  materializeSpecializedDeal,
+} from "./specialized-deals.js";
 
 const $ = (selector) => document.querySelector(selector);
 const $$ = (selector) => [...document.querySelectorAll(selector)];
 
 const OPPONENT_STORAGE_KEY = "bridgeRoom.opponentConfig.v1";
 const BIDDING_SYSTEM_STORAGE_KEY = "bridgeRoom.biddingSystem.v1";
+const SHOW_ALL_HANDS_STORAGE_KEY = "bridgeRoom.showAllHands.v1";
+
+function loadSavedShowAllHands() {
+  try {
+    const raw = window.localStorage?.getItem(SHOW_ALL_HANDS_STORAGE_KEY);
+    if (raw === "false") return false;
+    if (raw === "true") return true;
+  } catch {
+    // Ignore storage errors
+  }
+  return true;
+}
+
+function saveShowAllHands(enabled) {
+  try {
+    window.localStorage?.setItem(SHOW_ALL_HANDS_STORAGE_KEY, String(enabled));
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 function loadSavedBiddingSystem() {
   try {
@@ -105,7 +130,9 @@ let driveToken = 0;
 let thinkingSeat = null;
 let playEvents = [];
 let botDecisions = [];
+let latestTechniqueNote = null;
 let southAutoPlay = false;
+let showAllHands = loadSavedShowAllHands();
 let scoredDeal = null;
 let resultShownDeal = null;
 let remoteUsedOnDeal = false;
@@ -152,11 +179,64 @@ function cardHTML(cardId, options = {}) {
 }
 
 function miniHandHTML(count) {
-  return Array.from({ length: Math.min(count, 6) }, () => '<span class="mini-card" aria-hidden="true"></span>').join("");
+  const backs = Array.from({ length: Math.min(count, 6) }, () => '<span class="mini-card" aria-hidden="true"></span>').join("");
+  return `<div class="hidden-hand"><div class="mini-hand">${backs}</div><span class="hidden-hand-count">${count} hidden</span></div>`;
+}
+
+function isSeatVisible(seat) {
+  if (seat === SOUTH) return true;
+  if (showAllHands) return true;
+  if (game.phase === "complete" || game.phase === "passed") return true;
+  if (game.phase === "playing" && seat === game.dummy) {
+    return game.trickHistory.length > 0 || game.trick.length > 0 || game.userIsDeclarer;
+  }
+  return false;
+}
+
+function suitHandHTML(seat, { interactive = false, isTurn = false, legalSet = new Set() } = {}) {
+  const initialCards = game.initialHands?.[seat] || game.hands[seat] || [];
+  const remainingSet = new Set(game.hands[seat] || []);
+  const inTrickSet = new Set((game.trick || []).filter((play) => play.seat === seat).map((play) => play.card));
+  const handKey = seat === NORTH ? "north" : "south";
+  const bySuit = [[], [], [], []];
+  for (const cardId of initialCards) {
+    bySuit[cardSuit(cardId)].push(cardId);
+  }
+
+  return [3, 2, 1, 0].map((suit) => {
+    const cards = bySuit[suit].sort((a, b) => cardRank(b) - cardRank(a));
+    const suitClass = RED_SUITS.has(suit) ? "is-red" : "is-black";
+    const ranksHtml = cards.length
+      ? cards.map((cardId) => {
+          const rank = rankLabel(cardRank(cardId));
+          const played = !remainingSet.has(cardId);
+          const inTrick = inTrickSet.has(cardId);
+          if (played) {
+            const cls = `suit-card is-played${inTrick ? " is-in-trick" : ""}`;
+            return `<span class="${cls}" aria-label="Played ${cardLabel(cardId)}">${rank}</span>`;
+          }
+          if (interactive) {
+            const playable = isTurn && legalSet.has(cardId);
+            const illegal = isTurn && !playable;
+            const cls = [
+              "suit-card",
+              "is-interactive",
+              playable ? "is-playable" : "",
+              illegal ? "is-illegal" : "",
+            ].filter(Boolean).join(" ");
+            const label = playable ? `Play ${cardLabel(cardId)}` : cardLabel(cardId);
+            return `<button type="button" class="${cls}" data-card="${cardId}" data-hand="${handKey}" aria-label="${label}" ${playable ? "" : "disabled"}>${rank}</button>`;
+          }
+          return `<span class="suit-card" aria-label="${cardLabel(cardId)}">${rank}</span>`;
+        }).join("")
+      : '<span class="suit-void" aria-label="Void">—</span>';
+    return `<div class="suit-row ${suitClass}" data-suit="${suit}"><span class="suit-glyph" aria-hidden="true">${SUIT_SYMBOLS[suit]}</span><div class="suit-ranks">${ranksHtml}</div></div>`;
+  }).join("");
 }
 
 function renderSeat(seat, id) {
   const element = $(`#${id}`);
+  if (!element) return;
   const role = element.querySelector(".seat-role");
   const isActive = game.currentPlayer === seat || thinkingSeat === seat;
   element.classList.toggle("is-active", isActive);
@@ -164,14 +244,64 @@ function renderSeat(seat, id) {
 
   const isOpponent = seat === EAST || seat === WEST;
   const remoteTag = isOpponent && remoteBot.mode === "remote" ? ` · ${remoteBot.capabilities?.engine || "Remote"}` : "";
-  let roleText = seat === NORTH ? "Partner" : `Opponent${remoteTag}`;
+  let roleText = seat === SOUTH
+    ? (southAutoPlay ? "You · Auto" : "You")
+    : seat === NORTH
+      ? "Partner"
+      : `Opponent${remoteTag}`;
   if (game.phase === "playing" || game.phase === "complete") {
-    if (seat === game.declarer) roleText = `Declarer${remoteTag}`;
-    if (seat === game.dummy) roleText = seat === NORTH && game.userIsDeclarer ? "Dummy · your control" : `Dummy${remoteTag}`;
+    if (seat === game.declarer) {
+      roleText = seat === SOUTH ? (southAutoPlay ? "Declarer · Auto" : "Declarer · You") : `Declarer${remoteTag}`;
+    } else if (seat === game.dummy) {
+      roleText = seat === NORTH && game.userIsDeclarer
+        ? (southAutoPlay ? "Dummy · Auto" : "Dummy · your control")
+        : seat === SOUTH
+          ? "Dummy · You"
+          : `Dummy${remoteTag}`;
+    }
   }
   role.textContent = roleText;
-  $(`#${SEATS[seat].toLowerCase()}-hand`).innerHTML = miniHandHTML(game.hands[seat].length);
-  $(`#${SEATS[seat].toLowerCase()}-hand`).setAttribute("aria-label", `${SEATS[seat]} has ${game.hands[seat].length} cards`);
+
+  const visible = isSeatVisible(seat);
+  const seatKey = SEATS[seat].toLowerCase();
+  const metaEl = $(`#${seatKey}-meta`);
+  const handEl = $(`#${seatKey}-hand`);
+  const initialCards = game.initialHands?.[seat] || game.hands[seat] || [];
+  const remainingCount = game.hands[seat].length;
+
+  if (metaEl) {
+    if (visible && initialCards.length) {
+      const hcp = bot.metrics(initialCards).hcp;
+      metaEl.textContent = remainingCount < initialCards.length
+        ? `${hcp} HCP · ${remainingCount} left`
+        : `${hcp} HCP`;
+    } else {
+      metaEl.textContent = `${remainingCount} cards`;
+    }
+  }
+
+  const interactive =
+    seat === SOUTH ||
+    (seat === NORTH && game.phase === "playing" && game.userIsDeclarer && game.dummy === NORTH);
+  const isTurn =
+    interactive &&
+    game.phase === "playing" &&
+    !game.trickClosed &&
+    game.currentPlayer === seat &&
+    !southAutoPlay;
+  const legalSet = isTurn ? new Set(game.legalCards(seat)) : new Set();
+
+  element.classList.toggle("is-interactive-turn", isTurn);
+  handEl.classList.toggle("is-hidden-hand", !visible);
+  handEl.innerHTML = visible
+    ? suitHandHTML(seat, { interactive, isTurn, legalSet })
+    : miniHandHTML(remainingCount);
+  handEl.setAttribute(
+    "aria-label",
+    visible
+      ? `${SEATS[seat]}'s hand, ${remainingCount} cards remaining`
+      : `${SEATS[seat]} has ${remainingCount} hidden cards`,
+  );
 }
 
 function currentTrickWinner() {
@@ -270,32 +400,14 @@ function renderCenter() {
 }
 
 function renderHands() {
-  const metrics = bot.metrics(game.hands[SOUTH]);
+  const southFull = game.initialHands?.[SOUTH] || game.hands[SOUTH] || [];
+  const metrics = bot.metrics(southFull);
   $("#hcp-value").textContent = metrics.hcp;
-  $("#shape-value").textContent = handDescription(game.hands[SOUTH]);
+  $("#shape-value").textContent = handDescription(southFull);
+
+  renderSeat(SOUTH, "seat-south");
 
   const legal = new Set(game.legalCards(SOUTH));
-  const southActive = game.phase === "playing" && !game.trickClosed && game.currentPlayer === SOUTH && !southAutoPlay;
-  $("#player-hand").innerHTML = game.hands[SOUTH].map((card) => {
-    const playable = southActive && legal.has(card);
-    const illegal = southActive && !playable;
-    return cardHTML(card, { button: true, hand: "south", playable, illegal });
-  }).join("");
-
-  const showDummy = game.phase === "playing" && game.userIsDeclarer && game.dummy === NORTH;
-  $("#dummy-zone").hidden = !showDummy;
-  if (showDummy) {
-    const northLegal = new Set(game.legalCards(NORTH));
-    const northActive = !game.trickClosed && game.currentPlayer === NORTH && !southAutoPlay;
-    $("#dummy-hand").innerHTML = game.hands[NORTH].map((card) => {
-      const playable = northActive && northLegal.has(card);
-      const illegal = northActive && !playable;
-      return cardHTML(card, { button: true, hand: "north", playable, illegal });
-    }).join("");
-  } else {
-    $("#dummy-hand").innerHTML = "";
-  }
-
   const hint = $("#hand-hint");
   if (!booted) {
     hint.textContent = "Your cards will appear when the deal is ready.";
@@ -304,7 +416,7 @@ function renderHands() {
   } else if (game.phase === "bidding") {
     hint.textContent = game.currentPlayer === SOUTH
       ? southAutoPlay ? "South is bidding automatically. Turn off auto-play to take over." : "Choose your bid in the contract panel."
-      : "Evaluate your hand while the bots complete the auction.";
+      : "Evaluate the hands while the bots complete the auction.";
   } else if (game.phase === "playing" && game.trickClosed) {
     hint.textContent = `${SEATS[game.lastTrick.winner]} won the trick.`;
   } else if (game.phase === "playing" && game.currentPlayer === SOUTH) {
@@ -314,12 +426,12 @@ function renderHands() {
     }
     const leadSuit = game.trick.length ? cardSuit(game.trick[0].card) : null;
     hint.textContent = leadSuit !== null && legal.size < game.hands[SOUTH].length
-      ? `Follow ${DENOMINATIONS[leadSuit].toLowerCase()} — select a highlighted card.`
-      : "Select any highlighted card to play.";
+      ? `Follow ${DENOMINATIONS[leadSuit].toLowerCase()} — select a highlighted card in South's hand.`
+      : "Select any highlighted card in South's hand to play.";
   } else if (game.phase === "playing" && game.userControls(game.currentPlayer)) {
     hint.textContent = southAutoPlay
       ? "North dummy is playing automatically. Turn off auto-play to take over."
-      : "You are playing North's dummy hand. Select a highlighted card above.";
+      : "You are playing North's dummy hand. Select a highlighted card in North's hand.";
   } else if (game.phase === "playing") {
     hint.textContent = `${SEATS[game.currentPlayer]} is choosing a card.`;
   } else if (game.phase === "complete") {
@@ -338,7 +450,16 @@ function renderAutoPlay() {
   button.title = southAutoPlay
     ? "Return South (and North dummy when declaring) to manual control"
     : "Let your local bot bid and play South (and North dummy when declaring) automatically";
-  $(".south-marker span").textContent = southAutoPlay ? "Auto" : "You";
+
+  const showBtn = $("#toggle-all-hands");
+  if (showBtn) {
+    showBtn.classList.toggle("is-active", showAllHands);
+    showBtn.setAttribute("aria-pressed", String(showAllHands));
+    showBtn.textContent = showAllHands ? "All hands shown" : "Show all hands";
+    showBtn.title = showAllHands
+      ? "Hide East, West, and unrevealed North cards (double-dummy view off)"
+      : "Reveal all four hands on the table";
+  }
 }
 
 function renderBiddingControls() {
@@ -436,7 +557,10 @@ function renderLog() {
           const reason = check.violations.join("; ");
           checkBadge = `<span class="log-check is-mismatch" title="${escapeHTML(`Inconsistent (${check.actualSummary}): ${reason}`)}">✗ ${escapeHTML(reason)}</span>`;
         }
-        return `<li data-type="${escapeHTML(event.type)}"><span class="log-seat">${escapeHTML(seat)}</span><span class="log-text">${escapeHTML(event.text)}${alertNote}${checkBadge}</span></li>`;
+        const techniqueNote = event.type === "play" && event.explanation
+          ? `<span class="log-technique">${escapeHTML(event.explanation)}</span>`
+          : "";
+        return `<li data-type="${escapeHTML(event.type)}"><span class="log-seat">${escapeHTML(seat)}</span><span class="log-text">${escapeHTML(event.text)}${alertNote}${checkBadge}${techniqueNote}</span></li>`;
       }).join("")
     : '<li data-type="end"><span class="log-seat">—</span><span class="log-text">The table is ready.</span></li>';
   const log = $("#event-log");
@@ -506,8 +630,17 @@ function botScoreLabel(score) {
 }
 
 function recordBotDecision(decision) {
-  botDecisions.push({ ...decision, deal: game.dealNumber });
+  const entry = { ...decision, deal: game.dealNumber };
+  botDecisions.push(entry);
   if (botDecisions.length > 80) botDecisions.shift();
+  if (entry.phase === "play" && !entry.failed && entry.explanation) {
+    latestTechniqueNote = {
+      seat: entry.seat,
+      card: entry.selected,
+      text: entry.explanation,
+    };
+    renderDealCoaching();
+  }
   renderBotLog();
 }
 
@@ -543,7 +676,7 @@ function renderBotLog() {
         }).join("")}</div>`
       : "";
     const explanation = decision.explanation || decision.alert
-      ? `<div class="bot-decision-note">${decision.alert ? "Alert: " : ""}${escapeHTML(decision.explanation || "Conventional call")}</div>`
+      ? `<div class="bot-decision-note${decision.phase === "play" ? " is-technique" : ""}">${decision.alert ? "Alert: " : ""}${escapeHTML(decision.explanation || "Conventional call")}</div>`
       : "";
     const error = decision.error
       ? `<div class="bot-decision-error">${decision.failed ? "Error" : "Fallback"}: ${escapeHTML(decision.error)}</div>`
@@ -584,10 +717,60 @@ function renderBotLog() {
 }
 
 function renderSession() {
-  $("#deal-value").textContent = String(game.dealNumber).padStart(2, "0");
+  $("#deal-value").textContent = game.preset ? game.preset.title : String(game.dealNumber).padStart(2, "0");
   $("#dealer-value").textContent = SEATS[game.dealer];
   $("#score-ns").textContent = signedScore(sessionScore.NS);
   $("#score-ew").textContent = signedScore(sessionScore.EW);
+}
+
+function renderDealCoaching() {
+  const panel = $("#deal-coaching");
+  if (!panel) return;
+  const preset = game.preset;
+  if (!preset) {
+    panel.hidden = true;
+    return;
+  }
+  panel.hidden = false;
+  $("#technique-meta").textContent = `${preset.contractLabel} · ${preset.technique} · Target ${preset.targetTricks} tricks (DD ${preset.ddTricks})`;
+  $("#technique-title").textContent = preset.title;
+  $("#technique-summary").textContent = preset.summary;
+  const watchBtn = $("#technique-watch-bot");
+  if (watchBtn) {
+    watchBtn.textContent = southAutoPlay ? "Take control" : "Watch bot";
+  }
+  const liveText = $("#technique-live-text");
+  if (liveText) {
+    if (latestTechniqueNote) {
+      const seatName = latestTechniqueNote.seat != null ? SEATS[latestTechniqueNote.seat] : "Bot";
+      const cardText = latestTechniqueNote.card != null ? ` played ${cardLabel(latestTechniqueNote.card)}` : "";
+      liveText.textContent = `${seatName}${cardText} — ${latestTechniqueNote.text}`;
+    } else if (southAutoPlay) {
+      liveText.textContent = `Auto-play active (${preset.engineFeature}). Technique commentary will appear here as the bot plays.`;
+    } else {
+      liveText.textContent = `Hint: ${preset.keyMoveHint} Click "Watch bot" to let the bot demonstrate with live explanations.`;
+    }
+  }
+}
+
+function renderSpecializedDealsDialog() {
+  const list = $("#specialized-deals-list");
+  if (!list) return;
+  const activeId = game.preset?.id || null;
+  list.innerHTML = SPECIALIZED_DEALS.map((deal) => {
+    const isActive = deal.id === activeId;
+    return `<div class="deal-option${isActive ? " is-active" : ""}">
+      <div class="deal-option-copy">
+        <div class="deal-option-meta">${escapeHTML(deal.contractLabel)} · ${escapeHTML(deal.technique)} · DD ${deal.ddTricks} tricks${isActive ? " · Active" : ""}</div>
+        <h3>${escapeHTML(deal.title)}</h3>
+        <p>${escapeHTML(deal.summary)}</p>
+      </div>
+      <div class="deal-option-actions">
+        <button class="button button-primary" type="button" data-deal-id="${escapeHTML(deal.id)}" data-watch="false">Play hand</button>
+        <button class="button button-secondary" type="button" data-deal-id="${escapeHTML(deal.id)}" data-watch="true">Watch bot</button>
+      </div>
+    </div>`;
+  }).join("");
 }
 
 function renderPhases() {
@@ -984,6 +1167,7 @@ function render() {
   renderSeat(EAST, "seat-east");
   renderSeat(WEST, "seat-west");
   renderCenter();
+  renderDealCoaching();
   renderHands();
   renderAutoPlay();
   renderBiddingControls();
@@ -1011,8 +1195,10 @@ function legalBidIds() {
   return ids;
 }
 
-function addPlayEvent(seat, cardId) {
-  playEvents.push({ seat, type: "play", text: `played ${cardLabel(cardId)}` });
+function addPlayEvent(seat, cardId, explanation = null) {
+  const entry = { seat, type: "play", text: `played ${cardLabel(cardId)}` };
+  if (explanation) entry.explanation = explanation;
+  playEvents.push(entry);
 }
 
 function addTrickEvent() {
@@ -1186,6 +1372,7 @@ async function drive(token) {
         initialHands: game.initialHands.map((hand) => [...hand]),
         denomination: game.contract.denomination,
         winner: currentTrickWinner(),
+        activeDeal: game.preset || null,
       };
 
       let cardId = null;
@@ -1242,8 +1429,12 @@ async function drive(token) {
 
       if (token !== driveToken || game.phase !== "playing" || game.trickClosed || game.currentPlayer !== seat) return;
       if (!legal.includes(cardId)) cardId = legal[0];
+      const lastDecision = botDecisions[botDecisions.length - 1];
+      const moveExplanation = lastDecision && lastDecision.phase === "play" && lastDecision.seat === seat && lastDecision.selected === cardId
+        ? lastDecision.explanation || null
+        : null;
       game.play(cardId, seat);
-      addPlayEvent(seat, cardId);
+      addPlayEvent(seat, cardId, moveExplanation);
       addTrickEvent();
       thinkingSeat = null;
       if (game.phase === "complete") maybeNotifyRemoteBoardOver();
@@ -1258,15 +1449,12 @@ async function drive(token) {
   }
 }
 
-function newDeal() {
-  driveToken += 1;
-  bot.cancel();
-  remoteBot.cancel();
-  game.startDeal();
+function resetDealUiState() {
   selectedLevel = 1;
   selectedDenomination = 0;
   thinkingSeat = null;
   playEvents = [];
+  latestTechniqueNote = null;
   scoredDeal = null;
   resultShownDeal = null;
   remoteUsedOnDeal = false;
@@ -1274,8 +1462,39 @@ function newDeal() {
   remotePausedError = null;
   booted = true;
   if ($("#result-dialog").open) $("#result-dialog").close();
+  if ($("#deals-dialog")?.open) $("#deals-dialog").close();
+}
+
+function newDeal() {
+  driveToken += 1;
+  bot.cancel();
+  remoteBot.cancel();
+  game.startDeal();
+  resetDealUiState();
   render();
   drive(driveToken);
+}
+
+function startSpecializedDeal(dealId, { watchBot = false } = {}) {
+  const spec = getSpecializedDeal(dealId);
+  if (!spec) {
+    newDeal();
+    return;
+  }
+  driveToken += 1;
+  bot.cancel();
+  remoteBot.cancel();
+  southAutoPlay = Boolean(watchBot);
+  game.startPresetDeal(materializeSpecializedDeal(spec));
+  resetDealUiState();
+  render();
+  drive(driveToken);
+}
+
+function openDealsDialog() {
+  renderSpecializedDealsDialog();
+  if ($("#result-dialog").open) $("#result-dialog").close();
+  $("#deals-dialog").showModal();
 }
 
 function setSouthAutoPlay(enabled) {
@@ -1329,8 +1548,29 @@ function userPlay(cardId, seat) {
 
 function bindEvents() {
   $("#new-deal").addEventListener("click", newDeal);
-  $("#next-deal").addEventListener("click", newDeal);
+  $("#select-deal").addEventListener("click", openDealsDialog);
+  $("#technique-switch-deal").addEventListener("click", openDealsDialog);
+  $("#technique-watch-bot").addEventListener("click", () => setSouthAutoPlay(!southAutoPlay));
+  $("#result-select-deal").addEventListener("click", openDealsDialog);
+  $("#deal-random-play").addEventListener("click", newDeal);
+  $("#specialized-deals-list").addEventListener("click", (event) => {
+    const btn = event.target.closest("button[data-deal-id]");
+    if (!btn) return;
+    startSpecializedDeal(btn.dataset.dealId, { watchBot: btn.dataset.watch === "true" });
+  });
+  $("#next-deal").addEventListener("click", () => {
+    if (game.preset) {
+      startSpecializedDeal(game.preset.id, { watchBot: southAutoPlay });
+    } else {
+      newDeal();
+    }
+  });
   $("#auto-play-south").addEventListener("click", () => setSouthAutoPlay(!southAutoPlay));
+  $("#toggle-all-hands").addEventListener("click", () => {
+    showAllHands = !showAllHands;
+    saveShowAllHands(showAllHands);
+    render();
+  });
   $("#rules-button").addEventListener("click", () => $("#rules-dialog").showModal());
   $("#clear-bot-log").addEventListener("click", () => {
     botDecisions = [];
@@ -1419,8 +1659,8 @@ function bindEvents() {
     const seat = button.dataset.hand === "north" ? NORTH : SOUTH;
     userPlay(Number(button.dataset.card), seat);
   }
-  $("#player-hand").addEventListener("click", cardClick);
-  $("#dummy-hand").addEventListener("click", cardClick);
+  $("#south-hand").addEventListener("click", cardClick);
+  $("#north-hand").addEventListener("click", cardClick);
 }
 
 async function boot() {

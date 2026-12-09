@@ -3,6 +3,7 @@ import { actionForBidId } from "./ben_features.js";
 import { BenEngine } from "./ben.js";
 import { HybridSearchClient, normalizeHybridOptions } from "./hybrid.js";
 import { TdslBidder } from "./tdsl.js";
+import { buildPlayTechniqueExplanation } from "./specialized-deals.js";
 
 function elapsedSince(started) {
   return Math.max(1, Math.round(performance.now() - started));
@@ -419,7 +420,7 @@ export class BridgeBot {
       try {
         const result = await this.search(context, neural, "play");
         if (result) {
-          this.emitDecision({
+          const decisionPayload = {
             ...neural.decision,
             engine: "Hybrid",
             model: this.hybridLabel(),
@@ -429,19 +430,33 @@ export class BridgeBot {
             durationMs: elapsedSince(started),
             stats: result.stats,
             searchWeight: this.hybridOptions.searchWeight,
+          };
+          const playExplanation = buildPlayTechniqueExplanation({
+            decision: decisionPayload,
+            context,
+            activeDeal: context.activeDeal || null,
           });
+          if (playExplanation) decisionPayload.explanation = playExplanation;
+          this.emitDecision(decisionPayload);
           return result.selected;
         }
       } catch (error) {
         searchError = error;
         console.warn("Hybrid card search failed; keeping the BEN card.", error);
       }
-      this.emitDecision({
+      const fallbackDecision = {
         ...neural.decision,
         legalCount: playableCards(context).length,
         durationMs: elapsedSince(started),
         error: searchError?.message ?? this.neuralFailure?.message ?? this.ben.error?.message,
+      };
+      const fallbackExplanation = buildPlayTechniqueExplanation({
+        decision: fallbackDecision,
+        context,
+        activeDeal: context.activeDeal || null,
       });
+      if (fallbackExplanation) fallbackDecision.explanation = fallbackExplanation;
+      this.emitDecision(fallbackDecision);
       return neural.card;
     }
 

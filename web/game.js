@@ -188,7 +188,50 @@ export class BridgeGame {
     this.trickHistory = [];
     this.trickClosed = false;
     this.tricks = [0, 0];
+    this.preset = null;
     this.result = null;
+  }
+
+  startPresetDeal(preset, dealNumber = this.dealNumber + 1) {
+    this.dealNumber = dealNumber;
+    this.dealer = preset.dealer ?? SOUTH;
+    this.hands = preset.hands.map((hand) => sortHand([...hand]));
+    this.initialHands = this.hands.map((hand) => [...hand]);
+    this.preset = {
+      id: preset.id,
+      title: preset.title,
+      technique: preset.technique,
+      engineFeature: preset.engineFeature,
+      contractLabel: preset.contractLabel,
+      targetTricks: preset.targetTricks,
+      ddTricks: preset.ddTricks,
+      summary: preset.summary,
+      keyMoveHint: preset.keyMoveHint,
+    };
+
+    this.phase = "bidding";
+    this.currentPlayer = this.dealer;
+    this.highestBid = null;
+    this.doubled = 0;
+    this.passes = 0;
+    this.auctionLog = [];
+    this.contract = null;
+    this.declarer = null;
+    this.dummy = null;
+    this.leader = null;
+    this.trick = [];
+    this.lastTrick = null;
+    this.trickHistory = [];
+    this.trickClosed = false;
+    this.tricks = [0, 0];
+    this.result = null;
+
+    if (Array.isArray(preset.auction)) {
+      for (const action of preset.auction) {
+        if (this.phase !== "bidding") break;
+        this.bid(action);
+      }
+    }
   }
 
   get trump() {

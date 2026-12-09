@@ -94,15 +94,20 @@
   const REQUIRES_AST_CACHE = new Map();
   const REQUIRES_SUIT_MAP = { c: 0, clubs: 0, d: 1, diamonds: 1, h: 2, hearts: 2, s: 3, spades: 3 };
 
-  function tokenizeRequires(source) {
+  function tokenizeRequires(source, { commaAsAnd = false } = {}) {
     const tokens = [];
     const text = String(source || "");
     let i = 0;
     while (i < text.length) {
       const ch = text[i];
       if (/\s/.test(ch)) { i += 1; continue; }
-      if (ch === "(" || ch === ")" || ch === ",") {
+      if (ch === "(" || ch === ")") {
         tokens.push({ type: ch, value: ch });
+        i += 1;
+        continue;
+      }
+      if (ch === ",") {
+        tokens.push({ type: commaAsAnd ? "AND" : ",", value: ch });
         i += 1;
         continue;
       }
@@ -157,11 +162,12 @@
     return tokens;
   }
 
-  function parseRequiresExpression(source) {
-    const key = String(source || "").trim();
-    if (!key) return null;
+  function parseRequiresExpression(source, { commaAsAnd = false } = {}) {
+    const raw = String(source || "").trim();
+    if (!raw) return null;
+    const key = `${commaAsAnd ? "C|" : "R|"}${raw}`;
     if (REQUIRES_AST_CACHE.has(key)) return REQUIRES_AST_CACHE.get(key);
-    const tokens = tokenizeRequires(key);
+    const tokens = tokenizeRequires(raw, { commaAsAnd });
     if (!tokens.length) return null;
     let pos = 0;
     const peek = () => tokens[pos] || null;
@@ -283,7 +289,7 @@
     }
     if (node.kind === "cmp") {
       const actual = node.field === "hcp" ? metrics.hcp : metrics.shape[node.suit];
-      const scale = node.field === "hcp" ? 0.55 : 1.45;
+      const scale = node.field === "hcp" ? 0.55 : 2.4;
       const v = node.value;
       if (node.op === ">=") return actual >= v ? 0 : (v - actual) * scale;
       if (node.op === ">") return actual > v ? 0 : (v + 1 - actual) * scale;
@@ -295,14 +301,32 @@
     return 0;
   }
 
+  function extractStructuredRequires(call) {
+    if (typeof call?.requires === "string" && call.requires.trim()) {
+      return { text: call.requires.trim(), commaAsAnd: false };
+    }
+    if (typeof call?.parsedMeaning?.requires === "string" && call.parsedMeaning.requires.trim()) {
+      return { text: call.parsedMeaning.requires.trim(), commaAsAnd: false };
+    }
+    const exp = typeof call?.explanation === "string" ? call.explanation.trim() : "";
+    if (!exp) return null;
+    const sepIdx = exp.indexOf("::");
+    if (sepIdx !== -1) {
+      const rhs = exp.slice(sepIdx + 2).trim();
+      if (rhs) return { text: rhs, commaAsAnd: true };
+    }
+    if (/\b(?:HCP|hcp|[SHDC])\s*(?:>=|<=|==|=|>|<)\s*\d+/.test(exp)) {
+      return { text: exp, commaAsAnd: true };
+    }
+    return null;
+  }
+
   function scoreParsedMeaning(call, metrics, balanced, semiBalanced) {
     let delta = 0;
     let handled = false;
-    const rawRequires = typeof call?.requires === "string" && call.requires.trim()
-      ? call.requires.trim()
-      : (typeof call?.parsedMeaning?.requires === "string" ? call.parsedMeaning.requires.trim() : "");
-    if (rawRequires) {
-      const ast = parseRequiresExpression(rawRequires);
+    const extracted = extractStructuredRequires(call);
+    if (extracted) {
+      const ast = parseRequiresExpression(extracted.text, { commaAsAnd: extracted.commaAsAnd });
       if (ast && hasKnownPredicate(ast)) {
         const pen = penaltyForRequiresAst(ast, metrics, balanced, semiBalanced);
         delta -= Math.min(7.0, pen);
@@ -787,11 +811,17 @@
           // Underleading Ace or KQ against a suit contract is rare
           if (has(14)) logL -= 1.4;
           if (has(13) && has(12)) logL -= 1.5;
-          // Singleton or top-of-doubleton lead for a ruff
+          const declBidLedSuit = (context.auctionLog || []).some(
+            (call) => call.type === "bid" && call.seat % 2 === declSide && call.denomination === suit && call.level <= 3,
+          );
+          // Singleton or top-of-doubleton lead for a ruff (especially in declarer's bid side suit);
+          // rarely lead low from a doubleton containing an honor (Qx/Kx/Jx).
           if (suitRanks.length === 1) {
-            logL += 0.95;
+            logL += declBidLedSuit ? 1.65 : 1.05;
           } else if (suitRanks.length === 2 && suitRanks.every((r) => r <= rank)) {
             logL += 0.4;
+          } else if (suitRanks.length === 2 && suitRanks.some((r) => r >= 11 && r > rank)) {
+            logL -= 1.3;
           }
         }
       }
@@ -1100,7 +1130,7 @@
     const validWorld = (world) => seats.every((seat) => voids[seat].every((suit) => world[seat].every((card) => cardSuit(card) !== suit)));
     if (!seats.length) return [{ world: visible.map((hand) => [...hand]), exact: true }];
 
-    const combinationLimit = options.maxExactWorlds ?? 512;
+    const combinationLimit = options.maxExactWorlds ?? 1024;
     let combinationCount = 1;
     let remaining = deck.length;
     for (const seat of seats.slice(0, -1)) {
@@ -1116,7 +1146,7 @@
     const playedBySeat = context.phase === "play" ? playedCardsBySeat(context) : null;
     const hasAuction = (context.auctionLog || []).some((call) => ["bid", "pass", "double", "redouble"].includes(call.type));
 
-    const canEnumerate = deck.length <= 14 && combinationCount <= combinationLimit && seats.length <= 3;
+    const canEnumerate = deck.length <= 16 && combinationCount <= combinationLimit && seats.length <= 3;
     if (canEnumerate) {
       const enumerated = enumerateWorlds(deck, seats, counts, visible, combinationLimit).filter(validWorld);
       if (enumerated.length) {
@@ -1131,7 +1161,7 @@
           });
           scored.sort((left, right) => right.logL - left.logL);
           const maxLogL = scored[0].logL;
-          const capLimit = deck.length <= 10 ? 128 : Math.max(64, target * 3);
+          const capLimit = deck.length <= 10 ? 128 : Math.max(72, target * 3);
           const cap = Math.min(scored.length, capLimit);
           return scored.slice(0, cap).map((item) => ({
             world: item.world,
@@ -1558,24 +1588,737 @@
     return chosen.length ? chosen : ranked.slice(0, limit);
   }
 
+  function chooseSingleDummyDefenderCard(hand, trick, trump, seat, declarer, visibleDummy, playedSet, random) {
+    const legal = legalCards(hand, trick);
+    if (!legal.length) return hand[0];
+    if (legal.length === 1) return legal[0];
+    const sorted = [...legal].sort((left, right) => cardRank(left) - cardRank(right));
+
+    // Leading to a fresh trick: cash a top winner if available, else lead from longest non-trump suit.
+    if (!trick.length) {
+      for (const card of [...sorted].reverse()) {
+        const s = cardSuit(card);
+        const r = cardRank(card);
+        let isTop = true;
+        for (let higher = r + 1; higher <= 14; higher += 1) {
+          const hc = s * 13 + (higher - 2);
+          if (!playedSet.has(hc) && !hand.includes(hc)) {
+            isTop = false;
+            break;
+          }
+        }
+        if (isTop && r >= 12) return card;
+      }
+      const counts = [0, 0, 0, 0];
+      for (const card of hand) counts[cardSuit(card)] += 1;
+      let bestSuit = -1;
+      let bestLen = 0;
+      for (let s = 0; s < 4; s += 1) {
+        if (s === trump && trump !== 4) continue;
+        if (counts[s] > bestLen) {
+          bestLen = counts[s];
+          bestSuit = s;
+        }
+      }
+      if (bestSuit < 0) bestSuit = cardSuit(sorted[0]);
+      const suitCards = sorted.filter((c) => cardSuit(c) === bestSuit);
+      if (!suitCards.length) return sorted[0];
+      return suitCards.length >= 4 ? suitCards[Math.max(0, suitCards.length - 4)] : suitCards[0];
+    }
+
+    const leadSuit = cardSuit(trick[0].card);
+    const following = cardSuit(sorted[0]) === leadSuit;
+    const winner = trickWinner(trick, trump);
+    const partnerWinning = winner % 2 === seat % 2;
+
+    if (following) {
+      if (partnerWinning) {
+        if (trick.length === 2) {
+          const curWinCard = trick.find((p) => p.seat === winner)?.card;
+          if (curWinCard != null && cardSuit(curWinCard) === leadSuit && cardRank(curWinCard) <= 10) {
+            const winning = sorted.filter((c) => trickWinner([...trick, { seat, card: c }], trump) === seat);
+            if (winning.length) return winning[winning.length - 1];
+          }
+        }
+        return sorted[0];
+      }
+      // Second hand: cover an honor lead with cheapest higher honor when holding <= 3 cards; otherwise 2nd hand low.
+      if (trick.length === 1) {
+        const leadRank = cardRank(trick[0].card);
+        if (leadRank >= 11 && sorted.length <= 3) {
+          const covers = sorted.filter((c) => cardRank(c) > leadRank && cardRank(c) >= 12);
+          if (covers.length) return covers[0];
+        }
+        return sorted[0];
+      }
+      // 3rd or 4th hand: win as cheaply as possible if able, else play lowest.
+      const winning = sorted.filter((c) => trickWinner([...trick, { seat, card: c }], trump) === seat);
+      if (winning.length) return winning[0];
+      return sorted[0];
+    }
+
+    // Void in lead suit: ruff cheaply if partner isn't winning and we can beat the trick.
+    if (!partnerWinning && trump !== 4) {
+      const winningTrumps = sorted.filter(
+        (c) => cardSuit(c) === trump && trickWinner([...trick, { seat, card: c }], trump) === seat,
+      );
+      if (winningTrumps.length) return winningTrumps[0];
+    }
+
+    // Imperfect-information discard: defenders do NOT see declarer's hidden threats.
+    // Prefer discarding idle low cards; when forced to break a guard across >= 2 guarded suits,
+    // choose stochastically among guarded suits so pseudo-squeezes generate realistic errors.
+    const nonTrump = sorted.filter((c) => cardSuit(c) !== trump);
+    const pool = nonTrump.length ? nonTrump : sorted;
+    const dummyCounts = [0, 0, 0, 0];
+    if (Array.isArray(visibleDummy)) {
+      for (const c of visibleDummy) dummyCounts[cardSuit(c)] += 1;
+    }
+    const suitGroups = [[], [], [], []];
+    for (const c of pool) suitGroups[cardSuit(c)].push(c);
+
+    const idleDiscards = [];
+    const guardedDiscards = [];
+    for (let s = 0; s < 4; s += 1) {
+      const cards = suitGroups[s];
+      if (!cards.length) continue;
+      const topRank = cardRank(cards[cards.length - 1]);
+      const hasGuard = (topRank >= 13 && cards.length <= 2)
+        || (topRank >= 12 && cards.length <= 3)
+        || (topRank >= 11 && cards.length <= 4 && dummyCounts[s] >= 2)
+        || (dummyCounts[s] >= 3 && cards.length === dummyCounts[s]);
+      if (hasGuard) {
+        guardedDiscards.push(cards[0]);
+      } else {
+        idleDiscards.push(cards[0]);
+      }
+    }
+    if (idleDiscards.length) {
+      idleDiscards.sort((a, b) => cardRank(a) - cardRank(b));
+      return idleDiscards[0];
+    }
+    if (guardedDiscards.length > 1) {
+      return guardedDiscards[Math.floor(random() * guardedDiscards.length)];
+    }
+    return guardedDiscards[0] ?? pool[0];
+  }
+
+  function chooseDeclarerPressureCard(hand, trick, trump, seat, playedSet) {
+    const legal = legalCards(hand, trick);
+    if (!legal.length) return hand[0];
+    if (legal.length === 1) return legal[0];
+    const sorted = [...legal].sort((left, right) => cardRank(left) - cardRank(right));
+    if (!trick.length) {
+      // On lead: cash top winners first (long suits prioritized) to maximize discard pressure.
+      let bestWinner = null;
+      let bestScore = -1;
+      const counts = [0, 0, 0, 0];
+      for (const c of hand) counts[cardSuit(c)] += 1;
+      for (const c of [...sorted].reverse()) {
+        const s = cardSuit(c);
+        const r = cardRank(c);
+        let isTop = true;
+        for (let higher = r + 1; higher <= 14; higher += 1) {
+          const hc = s * 13 + (higher - 2);
+          if (!playedSet.has(hc) && !hand.includes(hc)) {
+            isTop = false;
+            break;
+          }
+        }
+        if (isTop) {
+          const score = counts[s] * 10 + (s === trump ? 5 : 0) + r * 0.1;
+          if (score > bestScore) {
+            bestScore = score;
+            bestWinner = c;
+          }
+        }
+      }
+      if (bestWinner != null) return bestWinner;
+      return sorted[sorted.length - 1];
+    }
+    const winner = trickWinner(trick, trump);
+    if (winner % 2 === seat % 2) return sorted[0];
+    const winning = sorted.filter((c) => trickWinner([...trick, { seat, card: c }], trump) === seat);
+    if (winning.length) return winning[0];
+    const nonTrump = sorted.filter((c) => cardSuit(c) !== trump);
+    return nonTrump[0] ?? sorted[0];
+  }
+
+  function simulateImperfectWorld(context, world, candidate, random) {
+    const hands = world.map((hand) => [...hand]);
+    const trick = (context.trick || []).map((play) => ({ ...play }));
+    const trump = context.contract.denomination;
+    const declarer = context.declarer;
+    const dummy = (declarer + 2) % 4;
+    const playedSet = new Set(publicPlayedCards(context));
+    let seat = context.seat;
+    let declarerTricks = (context.trickHistory || []).filter((completed) => completed.winner % 2 === declarer % 2).length;
+
+    const playCard = (s, c) => {
+      const idx = hands[s].indexOf(c);
+      if (idx < 0) throw new Error("Imperfect rollout card not in hand.");
+      hands[s].splice(idx, 1);
+      playedSet.add(c);
+      trick.push({ seat: s, card: c });
+      if (trick.length === 4) {
+        const w = trickWinner(trick, trump);
+        if (w % 2 === declarer % 2) declarerTricks += 1;
+        seat = w;
+        trick.length = 0;
+      } else {
+        seat = (seat + 1) % 4;
+      }
+    };
+
+    playCard(seat, candidate);
+    for (let steps = 0; hands.some((remaining) => remaining.length); steps += 1) {
+      if (steps > 52) break;
+      const isDef = seat % 2 !== declarer % 2;
+      const card = isDef
+        ? chooseSingleDummyDefenderCard(hands[seat], trick, trump, seat, declarer, hands[dummy], playedSet, random)
+        : chooseDeclarerPressureCard(hands[seat], trick, trump, seat, playedSet);
+      playCard(seat, card);
+    }
+    return declarerTricks;
+  }
+
+  function computeRunningWinnerPressure(context, candidateCard) {
+    if ((context.trick || []).length !== 0) return 0;
+    const hand = context.visibleHands?.[context.seat] || [];
+    const partnerHand = context.visibleHands?.[(context.seat + 2) % 4] || [];
+    if (!hand.length) return 0;
+    const played = new Set(publicPlayedCards(context));
+    const suit = cardSuit(candidateCard);
+    const rank = cardRank(candidateCard);
+    const ourSuit = new Set([
+      ...hand.filter((c) => cardSuit(c) === suit),
+      ...partnerHand.filter((c) => cardSuit(c) === suit),
+    ]);
+    // Check if candidateCard is currently the master card in its suit.
+    for (let r = rank + 1; r <= 14; r += 1) {
+      const hc = suit * 13 + (r - 2);
+      if (!played.has(hc) && !hand.includes(hc)) return 0;
+    }
+    // Count consecutive cashable winners in this suit held in the on-lead hand.
+    const mySuitRanks = hand.filter((c) => cardSuit(c) === suit).map(cardRank).sort((a, b) => b - a);
+    let topWinners = 0;
+    let cursor = 14;
+    for (const myR of mySuitRanks) {
+      let blocked = false;
+      while (cursor > myR) {
+        const hc = suit * 13 + (cursor - 2);
+        if (!played.has(hc) && !ourSuit.has(hc)) {
+          blocked = true;
+          break;
+        }
+        cursor -= 1;
+      }
+      if (blocked) break;
+      topWinners += 1;
+      cursor = myR - 1;
+    }
+    if (topWinners < 1) return 0;
+    const unseenInSuit = 13 - ourSuit.size - [...played].filter((c) => cardSuit(c) === suit).length;
+    // Extra pressure when running a suit with >= 2 winners or forcing discards (mySuitLen > unseenInSuit / 2).
+    const pressureTricks = Math.max(0, mySuitRanks.length - Math.floor(unseenInSuit / 2));
+    return clamp(0.25 + topWinners * 0.18 + pressureTricks * 0.14, 0, 1);
+  }
+
+  function bitCount13(mask) {
+    let n = 0;
+    let m = mask;
+    while (m) {
+      m &= m - 1;
+      n += 1;
+    }
+    return n;
+  }
+
+  function lowestBitIndex(mask) {
+    let idx = 0;
+    let m = mask;
+    while (m && (m & 1) === 0) {
+      m >>>= 1;
+      idx += 1;
+    }
+    return idx;
+  }
+
+  function highestBitIndex(mask) {
+    let idx = -1;
+    let m = mask;
+    while (m) {
+      m >>>= 1;
+      idx += 1;
+    }
+    return idx;
+  }
+
+  function distinctBitMoves(mask) {
+    const moves = [];
+    let prev = -2;
+    for (let i = 0; i < 13; i += 1) {
+      if (mask & (1 << i)) {
+        if (i !== prev + 1) moves.push(i);
+        prev = i;
+      }
+    }
+    return moves;
+  }
+
+  // Pure-JS SuitC-Lite: exact single-dummy belief-state solver for an isolated suit.
+  // Evaluates every distinct opening lead rank in `myRanks` against posterior `(lhoRanks, rhoRanks)` splits.
+  function solveSingleSuitLite(myRanks, partnerRanks, beliefSplits, neededTricks = null) {
+    const results = new Map();
+    if (!myRanks.length || !partnerRanks.length || !beliefSplits.length) return results;
+
+    const rankSet = new Set([...myRanks, ...partnerRanks]);
+    for (const split of beliefSplits) {
+      for (const r of split.lhoRanks) rankSet.add(r);
+      for (const r of split.rhoRanks) rankSet.add(r);
+    }
+    const sortedRanks = [...rankSet].sort((a, b) => a - b);
+    if (sortedRanks.length > 13) return results;
+    const rankToBit = new Map(sortedRanks.map((r, idx) => [r, idx]));
+
+    const toMask = (ranks) => {
+      let m = 0;
+      for (const r of ranks) m |= (1 << rankToBit.get(r));
+      return m;
+    };
+
+    const myMask0 = toMask(myRanks);
+    const partnerMask0 = toMask(partnerRanks);
+    const combinedByKey = new Map();
+    let totalW = 0;
+    for (const split of beliefSplits) {
+      const lm = toMask(split.lhoRanks);
+      const rm = toMask(split.rhoRanks);
+      const w = Number(split.weight) || 1;
+      const key = (lm << 13) | rm;
+      const prev = combinedByKey.get(key);
+      if (prev) prev.weight += w;
+      else combinedByKey.set(key, { lho: lm, rho: rm, weight: w });
+      totalW += w;
+    }
+    if (totalW <= 0) return results;
+    const initBelief = [...combinedByKey.values()].map((item) => ({ ...item, weight: item.weight / totalW }));
+    const maxPossible = Math.max(myRanks.length, partnerRanks.length);
+    const targetSuitTricks = neededTricks != null
+      ? clamp(Math.round(neededTricks), 1, maxPossible)
+      : Math.max(1, maxPossible - 1);
+
+    // Pre-mark honor threshold in compressed space (rank >= 11 => Jack or higher).
+    const honorBitMin = sortedRanks.findIndex((r) => r >= 11);
+    const defSecondHand = (defMask, leadBit) => {
+      if (!defMask) return -1;
+      // Cover an honor lead with cheapest higher honor when holding <= 3 cards in suit.
+      if (honorBitMin >= 0 && leadBit >= honorBitMin && bitCount13(defMask) <= 3) {
+        const higher = defMask & (~((1 << (leadBit + 1)) - 1));
+        if (higher) return lowestBitIndex(higher);
+      }
+      return lowestBitIndex(defMask);
+    };
+    const defFourthHand = (defMask, highBit) => {
+      if (!defMask) return -1;
+      const higher = defMask & (~((1 << (highBit + 1)) - 1));
+      if (higher) return lowestBitIndex(higher);
+      return lowestBitIndex(defMask);
+    };
+
+    let nodeBudget = 4500;
+    const evalState = (myM, paM, leadSide, belief, wonSoFar) => {
+      const myCnt = bitCount13(myM);
+      const paCnt = bitCount13(paM);
+      if (!myCnt && !paCnt) {
+        const wSum = belief.reduce((s, b) => s + b.weight, 0);
+        return { exp: wonSoFar * wSum, safe: wonSoFar >= targetSuitTricks ? wSum : 0 };
+      }
+      // Exact short-circuit: if defenders hold no cards in suit across this belief, we claim max(myCnt, paCnt) tricks.
+      let allDefEmpty = true;
+      for (let i = 0; i < belief.length; i += 1) {
+        if (belief[i].lho || belief[i].rho) {
+          allDefEmpty = false;
+          break;
+        }
+      }
+      if (allDefEmpty) {
+        const totalWon = wonSoFar + Math.max(myCnt, paCnt);
+        const wSum = belief.reduce((s, b) => s + b.weight, 0);
+        return { exp: totalWon * wSum, safe: totalWon >= targetSuitTricks ? wSum : 0 };
+      }
+      if (nodeBudget <= 0) {
+        // Fast conservative fallback if budget exhausted: top winners heuristic.
+        let exp = 0;
+        let safe = 0;
+        for (const b of belief) {
+          const allDef = b.lho | b.rho;
+          const topDef = highestBitIndex(allDef);
+          const ourTop = bitCount13((myM | paM) & (topDef >= 0 ? (~((1 << (topDef + 1)) - 1)) : 8191));
+          const est = Math.min(Math.max(myCnt, paCnt), ourTop);
+          exp += (wonSoFar + est) * b.weight;
+          if (wonSoFar + est >= targetSuitTricks) safe += b.weight;
+        }
+        return { exp, safe };
+      }
+      nodeBudget -= 1;
+
+      const activeM = leadSide === 0 ? myM : paM;
+      const otherM = leadSide === 0 ? paM : myM;
+      if (!activeM) {
+        return evalState(myM, paM, 1 - leadSide, belief, wonSoFar);
+      }
+      const leadMoves = distinctBitMoves(activeM);
+      let best = null;
+      for (const leadBit of leadMoves) {
+        const val = evalAfterLead(myM, paM, leadSide, leadBit, belief, wonSoFar);
+        const util = val.safe * 0.55 + val.exp * 0.45;
+        if (!best || util > best.util) best = { ...val, util };
+      }
+      return { exp: best.exp, safe: best.safe };
+    };
+
+    const evalAfterLead = (myM, paM, leadSide, leadBit, belief, wonSoFar) => {
+      const nextMyAfterLead = leadSide === 0 ? (myM & ~(1 << leadBit)) : myM;
+      const nextPaAfterLead = leadSide === 1 ? (paM & ~(1 << leadBit)) : paM;
+      // Group belief by LHO's observed play (LHO is next seat after leadSide).
+      const byLho = new Map();
+      for (const b of belief) {
+        const lhoM = leadSide === 0 ? b.lho : b.rho;
+        const lCard = defSecondHand(lhoM, leadBit);
+        const list = byLho.get(lCard);
+        if (list) list.push(b);
+        else byLho.set(lCard, [b]);
+      }
+
+      const partnerM = leadSide === 0 ? nextPaAfterLead : nextMyAfterLead;
+      const partnerMoves = partnerM ? distinctBitMoves(partnerM) : [-1];
+
+      let totalExp = 0;
+      let totalSafe = 0;
+      for (const [lCard, lhoGroup] of byLho.entries()) {
+        let bestPartner = null;
+        for (const pBit of partnerMoves) {
+          const nextMy = leadSide === 0 ? nextMyAfterLead : (pBit >= 0 ? (nextMyAfterLead & ~(1 << pBit)) : nextMyAfterLead);
+          const nextPa = leadSide === 1 ? nextPaAfterLead : (pBit >= 0 ? (nextPaAfterLead & ~(1 << pBit)) : nextPaAfterLead);
+          const byRho = new Map();
+          for (const b of lhoGroup) {
+            const nextLho = leadSide === 0 ? (lCard >= 0 ? (b.lho & ~(1 << lCard)) : b.lho) : b.lho;
+            const nextRhoBase = leadSide === 1 ? (lCard >= 0 ? (b.rho & ~(1 << lCard)) : b.rho) : b.rho;
+            const rhoCur = leadSide === 0 ? b.rho : b.lho;
+            const highSoFar = Math.max(leadBit, lCard, pBit);
+            const rCard = defFourthHand(rhoCur, highSoFar);
+            const finalLho = leadSide === 0 ? nextLho : (rCard >= 0 ? (b.lho & ~(1 << rCard)) : b.lho);
+            const finalRho = leadSide === 0 ? (rCard >= 0 ? (b.rho & ~(1 << rCard)) : b.rho) : nextRhoBase;
+
+            const ourBest = Math.max(leadBit, pBit);
+            const defBest = Math.max(lCard, rCard);
+            const won = ourBest > defBest ? 1 : 0;
+            const nextSide = won
+              ? (pBit > leadBit ? 1 - leadSide : leadSide)
+              : (bitCount13(nextMy) >= bitCount13(nextPa) ? 0 : 1);
+            const key = `${rCard}:${won}:${nextSide}`;
+            let bucket = byRho.get(key);
+            if (!bucket) {
+              bucket = { won, nextSide, map: new Map() };
+              byRho.set(key, bucket);
+            }
+            const stateKey = (finalLho << 13) | finalRho;
+            const prevEntry = bucket.map.get(stateKey);
+            if (prevEntry) prevEntry.weight += b.weight;
+            else bucket.map.set(stateKey, { lho: finalLho, rho: finalRho, weight: b.weight });
+          }
+          let pExp = 0;
+          let pSafe = 0;
+          for (const bucket of byRho.values()) {
+            const sub = evalState(nextMy, nextPa, bucket.nextSide, [...bucket.map.values()], wonSoFar + bucket.won);
+            pExp += sub.exp;
+            pSafe += sub.safe;
+          }
+          const pUtil = pSafe * 0.55 + pExp * 0.45;
+          if (!bestPartner || pUtil > bestPartner.util) {
+            bestPartner = { exp: pExp, safe: pSafe, util: pUtil };
+          }
+        }
+        totalExp += bestPartner.exp;
+        totalSafe += bestPartner.safe;
+      }
+      return { exp: totalExp, safe: totalSafe };
+    };
+
+    const openingBits = distinctBitMoves(myMask0);
+    for (const bit of openingBits) {
+      nodeBudget = 4000;
+      const val = evalAfterLead(myMask0, partnerMask0, 0, bit, initBelief, 0);
+      const entry = { expTricks: val.exp, safetyProb: val.safe };
+      for (let b = bit; b < 13 && (myMask0 & (1 << b)); b += 1) {
+        results.set(sortedRanks[b], entry);
+      }
+    }
+    return results;
+  }
+
+  function observationHonorBucket(card, leadSuit) {
+    if (cardSuit(card) !== leadSuit) return `V${cardSuit(card)}`;
+    const r = cardRank(card);
+    return r >= 10 ? `H${r}` : "L";
+  }
+
+  async function evaluateTwoPlyLookahead({
+    context,
+    samples,
+    contenders,
+    dds,
+    deadline,
+    target,
+    actorDeclarerSide,
+    declarerVul,
+    past,
+    futureTricks,
+    random,
+  }) {
+    const out = new Map();
+    if (!actorDeclarerSide || !dds || contenders.length < 2 || futureTricks < 3) {
+      return { results: out, ddsSolves: 0 };
+    }
+    const trump = context.contract.denomination;
+    const ddsTrump = DENOMINATION_TO_DDS[trump];
+    const declarer = context.declarer;
+    const dummy = (declarer + 2) % 4;
+    const basePlayed = publicPlayedCards(context);
+    const maxWorlds = Math.min(samples.length, samples[0]?.exact ? 12 : 10);
+    const worldPool = samples.length <= maxWorlds
+      ? samples
+      : Array.from({ length: maxWorlds }, (_, i) => samples[Math.floor((i * samples.length) / maxWorlds)]);
+    let solves = 0;
+
+    for (const contender of contenders) {
+      if (performance.now() >= deadline) break;
+      const groups = new Map();
+      let completedWorlds = 0;
+      const cSuit = cardSuit(contender.card);
+      const isLeadingTrick = (context.trick || []).length === 0;
+      const partnerSeat = (context.seat + 2) % 4;
+      const partnerHand = context.visibleHands?.[partnerSeat] || [];
+      const partnerLegalInLead = isLeadingTrick
+        ? partnerHand.filter((card) => cardSuit(card) === cSuit)
+        : [];
+      const partnerDistinctCount = partnerLegalInLead.length > 1
+        ? selectDistinctCandidates(
+            partnerLegalInLead.map((card) => ({ card, score: 0.5 })),
+            13,
+            { ...context, seat: partnerSeat },
+          ).length
+        : 0;
+      const stopAtPartner = isLeadingTrick && partnerDistinctCount >= 2;
+
+      for (const sample of worldPool) {
+        if (performance.now() >= deadline) break;
+        const hands = sample.world.map((h) => [...h]);
+        const trick = (context.trick || []).map((p) => ({ ...p }));
+        const playedSet = new Set(basePlayed);
+        let seat = context.seat;
+
+        const playCard = (s, card) => {
+          const idx = hands[s].indexOf(card);
+          if (idx < 0) return false;
+          hands[s].splice(idx, 1);
+          playedSet.add(card);
+          trick.push({ seat: s, card });
+          return true;
+        };
+
+        if (!playCard(seat, contender.card)) continue;
+        const leadSuit = cardSuit(trick[0].card);
+        seat = (seat + 1) % 4;
+
+        let obsParts = [];
+        if (stopAtPartner) {
+          // Advance only LHO's response, then solve partner's 3rd-hand choice per LHO observation!
+          const lhoCard = chooseSingleDummyDefenderCard(
+            hands[seat], trick, trump, seat, declarer, hands[dummy], playedSet, random,
+          );
+          if (!playCard(seat, lhoCard)) continue;
+          obsParts.push(observationHonorBucket(lhoCard, leadSuit));
+          try {
+            const pbn = dds.toPbn(hands);
+            const scores = await dds.solvePlays({
+              pbn,
+              trump: ddsTrump,
+              first: trick[0].seat,
+              trick,
+            }, ddsTimeBudget(deadline));
+            solves += 1;
+            completedWorlds += 1;
+            const obsKey = `P:${obsParts.join("|")}`;
+            let group = groups.get(obsKey);
+            if (!group) {
+              group = { isDeclarerDecision: true, items: [] };
+              groups.set(obsKey, group);
+            }
+            group.items.push({
+              weight: sample.weight ?? 1,
+              pastBase: past,
+              futureBase: futureTricks,
+              scores,
+            });
+          } catch {
+            // Skip failed solve cleanly without poisoning 1-ply results.
+          }
+          continue;
+        }
+
+        // Complete the rest of the current trick and evaluate Trick + 1 per full-trick public observation.
+        let valid = true;
+        while (trick.length < 4) {
+          const isDef = seat % 2 !== declarer % 2;
+          const card = isDef
+            ? chooseSingleDummyDefenderCard(hands[seat], trick, trump, seat, declarer, hands[dummy], playedSet, random)
+            : chooseDeclarerPressureCard(hands[seat], trick, trump, seat, playedSet);
+          if (!playCard(seat, card)) {
+            valid = false;
+            break;
+          }
+          if (isDef) obsParts.push(`${seat}:${observationHonorBucket(card, leadSuit)}`);
+          seat = (seat + 1) % 4;
+        }
+        if (!valid) continue;
+
+        const winner = trickWinner(trick, trump);
+        const nextPast = past + (winner % 2 === declarer % 2 ? 1 : 0);
+        const nextFuture = futureTricks - 1;
+        const declarerLeadsNext = winner % 2 === declarer % 2;
+
+        try {
+          const pbn = dds.toPbn(hands);
+          const scores = await dds.solvePlays({
+            pbn,
+            trump: ddsTrump,
+            first: winner,
+            trick: [],
+          }, ddsTimeBudget(deadline));
+          solves += 1;
+          completedWorlds += 1;
+          const obsKey = `T:${winner}:${obsParts.join("|")}`;
+          let group = groups.get(obsKey);
+          if (!group) {
+            group = { isDeclarerDecision: declarerLeadsNext, items: [] };
+            groups.set(obsKey, group);
+          }
+          group.items.push({
+            weight: sample.weight ?? 1,
+            pastBase: nextPast,
+            futureBase: nextFuture,
+            scores,
+          });
+        } catch {
+          // Ignore transient DDS errors in lookahead.
+        }
+      }
+
+      if (completedWorlds < Math.min(2, worldPool.length)) continue;
+
+      let totalW = 0;
+      let weightedScore = 0;
+      let weightedGoal = 0;
+      let weightedTricks = 0;
+
+      for (const group of groups.values()) {
+        const groupW = group.items.reduce((s, it) => s + it.weight, 0);
+        if (groupW <= 0) continue;
+        totalW += groupW;
+
+        if (!group.isDeclarerDecision) {
+          // Defender on lead: defender takes their best DD trick count per world.
+          for (const it of group.items) {
+            const defVals = Object.values(it.scores);
+            if (!defVals.length) continue;
+            const maxDef = Math.max(...defVals);
+            const total = it.pastBase + (it.futureBase - maxDef);
+            const sc = scoreContract(context.contract, total, context.doubled || 0, declarerVul);
+            weightedScore += sc * it.weight;
+            weightedGoal += (total >= target ? 1 : 0) * it.weight;
+            weightedTricks += total * it.weight;
+          }
+          continue;
+        }
+
+        // Information-set decision: declarer side must commit to ONE single card across all worlds in `group`.
+        const commonCards = Object.keys(group.items[0].scores).map(Number);
+        let bestCardEval = null;
+        for (const card of commonCards) {
+          let sumScore = 0;
+          let sumGoal = 0;
+          let sumTricks = 0;
+          let wAcc = 0;
+          for (const it of group.items) {
+            const sideScore = it.scores[card];
+            if (sideScore == null) continue;
+            const total = it.pastBase + sideScore;
+            const sc = scoreContract(context.contract, total, context.doubled || 0, declarerVul);
+            sumScore += sc * it.weight;
+            sumGoal += (total >= target ? 1 : 0) * it.weight;
+            sumTricks += total * it.weight;
+            wAcc += it.weight;
+          }
+          if (wAcc <= 0) continue;
+          const util = (sumScore / wAcc) + (sumGoal / wAcc) * 180 + (sumTricks / wAcc) * 20;
+          if (!bestCardEval || util > bestCardEval.util) {
+            bestCardEval = { sumScore, sumGoal, sumTricks, util };
+          }
+        }
+        if (bestCardEval) {
+          weightedScore += bestCardEval.sumScore;
+          weightedGoal += bestCardEval.sumGoal;
+          weightedTricks += bestCardEval.sumTricks;
+        }
+      }
+
+      if (totalW > 0) {
+        out.set(contender.card, {
+          actorScore: weightedScore / totalW,
+          goalProbability: weightedGoal / totalW,
+          actorTricks: weightedTricks / totalW,
+          worlds: completedWorlds,
+        });
+      }
+    }
+
+    return { results: out, ddsSolves: solves };
+  }
+
   async function evaluatePlay(request, dds, deadline) {
     const { context, options } = request;
     const started = performance.now();
     const random = mulberry32(request.seed ?? hashString(JSON.stringify(context)));
-    const samples = sampleWorlds({ ...context, phase: "play" }, options, random);
-    const candidates = selectDistinctCandidates(
-      request.candidates,
-      clamp(options.candidateCount || 6, 1, 12),
-      context,
-    );
-    const values = candidates.map(() => ({
-      dds: [], ddsW: [], pimc: [], pimcW: [],
-      ddsMake: [], pimcMake: [], ddsScore: [], pimcScore: [],
-    }));
     const target = context.contract.level + 6;
     const actorDeclarerSide = context.seat % 2 === context.declarer % 2;
     const declarerVul = isSideVulnerable(context.vulnerability, context.declarer);
     const futureTricks = 13 - (context.trickHistory || []).length;
+    const past = (context.trickHistory || []).filter((trick) => trick.winner % 2 === context.declarer % 2).length;
+    const totalBudget = Math.max(50, deadline - started);
+
+    // Adaptive sample count: deepen sampling in slams / high-level declarer contracts when time allows.
+    const baseSamples = clamp(Math.round(options.samples || 20), 1, 32);
+    const slamBoostApplied = (context.contract?.level ?? 0) >= 6 && totalBudget >= 800 && baseSamples < 28;
+    const highLevelBoost = slamBoostApplied
+      ? Math.min(32, Math.max(baseSamples, 28))
+      : baseSamples;
+    const sampleOpts = { ...options, samples: highLevelBoost };
+    const samples = sampleWorlds({ ...context, phase: "play" }, sampleOpts, random);
+    let secondWaveApplied = false;
+
+    // Zero-cost full non-equivalent candidate evaluation when DDS is active:
+    // a single solvePlays() call scores every legal card, so never truncate ducks/unblocks at 6.
+    const candidateLimit = (options.dds && dds)
+      ? 13
+      : clamp(options.candidateCount || 6, 1, 12);
+    const candidates = selectDistinctCandidates(request.candidates, candidateLimit, context);
+
+    const values = candidates.map(() => ({
+      dds: [], ddsW: [], pimc: [], pimcW: [],
+      ddsMake: [], pimcMake: [], ddsScore: [], pimcScore: [],
+    }));
     let ddsSolves = 0;
     let pimcPlayouts = 0;
     let errors = 0;
@@ -1593,88 +2336,315 @@
       return wSum > 0 ? sum / wSum : mean(arr);
     };
 
-    for (const sample of samples) {
-      if (performance.now() >= deadline) break;
-      const world = sample.world;
-      const weight = sample.weight ?? 1;
-      let worldSolvedByDds = false;
-      if (options.dds && dds) {
-        try {
-          const pbn = dds.toPbn(world);
-          const scores = await dds.solvePlays({
-            pbn,
-            trump: DENOMINATION_TO_DDS[context.contract.denomination],
-            first: context.trick?.[0]?.seat ?? context.seat,
-            trick: context.trick || [],
-          }, ddsTimeBudget(deadline));
-          ddsSolves += 1;
-          worldSolvedByDds = true;
-          const past = (context.trickHistory || []).filter((trick) => trick.winner % 2 === context.declarer % 2).length;
-          candidates.forEach((candidate, index) => {
-            const sideScore = scores[candidate.card];
-            if (sideScore == null) return;
-            const declarerFuture = actorDeclarerSide ? sideScore : futureTricks - sideScore;
-            const total = past + declarerFuture;
-            const worldScore = scoreContract(context.contract, total, context.doubled || 0, declarerVul) * (actorDeclarerSide ? 1 : -1);
-            values[index].dds.push(total);
-            values[index].ddsW.push(weight);
-            values[index].ddsMake.push(total >= target ? 1 : 0);
-            values[index].ddsScore.push(worldScore);
-          });
-        } catch (error) {
-          errors += 1;
-          lastError = error;
-          dds = null;
+    // Reserve budget tail for 2-ply observation lookahead on close declarer decisions.
+    const primaryDeadline = actorDeclarerSide && futureTricks >= 3 && candidates.length >= 2 && totalBudget >= 400
+      ? started + totalBudget * 0.65
+      : deadline;
+
+    const solveWorldList = async (worldList, solveDeadline) => {
+      for (const sample of worldList) {
+        if (performance.now() >= solveDeadline) break;
+        const world = sample.world;
+        const weight = sample.weight ?? 1;
+        let worldSolvedByDds = false;
+        if (options.dds && dds) {
+          try {
+            const pbn = dds.toPbn(world);
+            const scores = await dds.solvePlays({
+              pbn,
+              trump: DENOMINATION_TO_DDS[context.contract.denomination],
+              first: context.trick?.[0]?.seat ?? context.seat,
+              trick: context.trick || [],
+            }, ddsTimeBudget(solveDeadline));
+            ddsSolves += 1;
+            worldSolvedByDds = true;
+            candidates.forEach((candidate, index) => {
+              const sideScore = scores[candidate.card];
+              if (sideScore == null) return;
+              const declarerFuture = actorDeclarerSide ? sideScore : futureTricks - sideScore;
+              const total = past + declarerFuture;
+              const worldScore = scoreContract(context.contract, total, context.doubled || 0, declarerVul) * (actorDeclarerSide ? 1 : -1);
+              values[index].dds.push(total);
+              values[index].ddsW.push(weight);
+              values[index].ddsMake.push(total >= target ? 1 : 0);
+              values[index].ddsScore.push(worldScore);
+            });
+          } catch (error) {
+            errors += 1;
+            lastError = error;
+            dds = null;
+          }
+        }
+        if (options.pimc && !worldSolvedByDds) {
+          for (let index = 0; index < candidates.length; index += 1) {
+            if (performance.now() >= solveDeadline) break;
+            const playouts = clamp(Math.round(options.playouts || 1), 1, 4);
+            for (let playout = 0; playout < playouts; playout += 1) {
+              const total = simulateWorld(context, world, candidates[index].card, random);
+              const worldScore = scoreContract(context.contract, total, context.doubled || 0, declarerVul) * (actorDeclarerSide ? 1 : -1);
+              values[index].pimc.push(total);
+              values[index].pimcW.push(weight);
+              values[index].pimcMake.push(total >= target ? 1 : 0);
+              values[index].pimcScore.push(worldScore);
+              pimcPlayouts += 1;
+            }
+          }
         }
       }
-      if (options.pimc && !worldSolvedByDds) {
-        for (let index = 0; index < candidates.length; index += 1) {
-          if (performance.now() >= deadline) break;
-          const playouts = clamp(Math.round(options.playouts || 1), 1, 4);
-          for (let playout = 0; playout < playouts; playout += 1) {
-            const total = simulateWorld(context, world, candidates[index].card, random);
-            const worldScore = scoreContract(context.contract, total, context.doubled || 0, declarerVul) * (actorDeclarerSide ? 1 : -1);
-            values[index].pimc.push(total);
-            values[index].pimcW.push(weight);
-            values[index].pimcMake.push(total >= target ? 1 : 0);
-            values[index].pimcScore.push(worldScore);
-            pimcPlayouts += 1;
+    };
+
+    await solveWorldList(samples, primaryDeadline);
+
+    const summarizeCandidates = () => {
+      const pimcWeight = options.dds && options.pimc ? clamp(Number(options.pimcWeight ?? 0.25), 0, 1) : 1;
+      return candidates.map((candidate, index) => {
+        const value = values[index];
+        const ddsTricks = weightedMean(value.dds, value.ddsW);
+        const pimcTricks = weightedMean(value.pimc, value.pimcW);
+        const tricks = ddsTricks == null ? pimcTricks : pimcTricks == null ? ddsTricks : ddsTricks * (1 - pimcWeight) + pimcTricks * pimcWeight;
+        const ddsScore = weightedMean(value.ddsScore, value.ddsW);
+        const pimcScore = weightedMean(value.pimcScore, value.pimcW);
+        const actorScore = ddsScore == null ? pimcScore : pimcScore == null ? ddsScore : ddsScore * (1 - pimcWeight) + pimcScore * pimcWeight;
+        const ddsMake = weightedMean(value.ddsMake, value.ddsW);
+        const pimcMake = weightedMean(value.pimcMake, value.pimcW);
+        const makeProbability = ddsMake != null
+          ? (pimcMake != null ? ddsMake * (1 - pimcWeight) + pimcMake * pimcWeight : ddsMake)
+          : (pimcMake ?? 0);
+        if (tricks == null || actorScore == null) return { ...candidate, searchScore: null };
+        const actorTricks = actorDeclarerSide ? tricks : 13 - tricks;
+        const goalProbability = actorDeclarerSide ? makeProbability : 1 - makeProbability;
+        return {
+          ...candidate,
+          ddsTricks,
+          pimcTricks,
+          makeProbability,
+          actorScore,
+          actorTricks,
+          goalProbability,
+        };
+      });
+    };
+
+    let rawEvaluated = summarizeCandidates();
+    let validScored = rawEvaluated.filter((item) => item.actorScore != null);
+    let bestScore = validScored.length ? Math.max(...validScored.map((item) => item.actorScore)) : 0;
+    let bestTricks = validScored.length ? Math.max(...validScored.map((item) => item.actorTricks)) : 0;
+    let bestGoal = validScored.length ? Math.max(...validScored.map((item) => item.goalProbability)) : 0;
+
+    // Adaptive 2nd-wave sampling on knife-edge non-exact decisions when ample budget remains.
+    const isKnifeEdge = bestGoal >= 0.05 && bestGoal <= 0.95;
+    if (
+      isKnifeEdge
+      && options.dds
+      && dds
+      && samples.length > 0
+      && !samples[0].exact
+      && (primaryDeadline - performance.now()) >= 140
+    ) {
+      const extraRandom = mulberry32((request.seed ?? hashString(JSON.stringify(context))) ^ 0x9e3779b9);
+      const extraSamples = sampleWorlds({ ...context, phase: "play" }, { ...options, samples: 8 }, extraRandom);
+      if (extraSamples.length) {
+        secondWaveApplied = true;
+        await solveWorldList(extraSamples, primaryDeadline);
+        samples.push(...extraSamples);
+        rawEvaluated = summarizeCandidates();
+        validScored = rawEvaluated.filter((item) => item.actorScore != null);
+        bestScore = validScored.length ? Math.max(...validScored.map((item) => item.actorScore)) : 0;
+        bestTricks = validScored.length ? Math.max(...validScored.map((item) => item.actorTricks)) : 0;
+        bestGoal = validScored.length ? Math.max(...validScored.map((item) => item.goalProbability)) : 0;
+      }
+    }
+
+    // 4A. Triggered 2-Ply Observation-Grouped Lookahead ("Mini-AlphaMu") on close declarer decisions.
+    let twoPlyUsed = false;
+    if (
+      actorDeclarerSide
+      && options.dds
+      && dds
+      && ddsSolves >= 2
+      && futureTricks >= 3
+      && validScored.length >= 2
+      && (deadline - performance.now()) >= 150
+    ) {
+      const sortedForTwoPly = [...validScored].sort(
+        (a, b) => (b.actorScore - a.actorScore) || (b.goalProbability - a.goalProbability) || (b.actorTricks - a.actorTricks),
+      );
+      const contenders = sortedForTwoPly.filter((item, idx) => (
+        idx === 0
+        || (bestScore - item.actorScore <= 140)
+        || (bestGoal - item.goalProbability <= 0.14)
+        || (bestTricks - item.actorTricks <= 0.35)
+      )).slice(0, 3);
+
+      if (contenders.length >= 2) {
+        const twoPly = await evaluateTwoPlyLookahead({
+          context,
+          samples,
+          contenders,
+          dds,
+          deadline: deadline - 25,
+          target,
+          actorDeclarerSide,
+          declarerVul,
+          past,
+          futureTricks,
+          random,
+        });
+        ddsSolves += twoPly.ddsSolves;
+        if (twoPly.results.size >= 2) {
+          twoPlyUsed = true;
+          rawEvaluated = rawEvaluated.map((item) => {
+            const tp = twoPly.results.get(item.card);
+            if (!tp) return item;
+            // Single-dummy value against optimal defense cannot exceed the 1-ply DD upper bound;
+            // capping eliminates false inflation from heuristic Trick-1 defender errors while
+            // keeping full strategy-fusion penalties intact.
+            const boundedScore = Math.min(item.actorScore, tp.actorScore);
+            const boundedGoal = Math.min(item.goalProbability, tp.goalProbability);
+            const boundedTricks = Math.min(item.actorTricks, tp.actorTricks);
+            return {
+              ...item,
+              actorScore: item.actorScore * 0.35 + boundedScore * 0.65,
+              goalProbability: item.goalProbability * 0.35 + boundedGoal * 0.65,
+              actorTricks: item.actorTricks * 0.35 + boundedTricks * 0.65,
+              twoPlyScore: boundedScore,
+              twoPlyGoal: boundedGoal,
+            };
+          });
+          validScored = rawEvaluated.filter((item) => item.actorScore != null);
+          bestScore = validScored.length ? Math.max(...validScored.map((item) => item.actorScore)) : 0;
+          bestTricks = validScored.length ? Math.max(...validScored.map((item) => item.actorTricks)) : 0;
+          bestGoal = validScored.length ? Math.max(...validScored.map((item) => item.goalProbability)) : 0;
+        }
+      }
+    }
+
+    // 4B. Pure-JS SuitC-Lite Single-Suit Combination & Safety-Play Tiebreaker
+    // Fires when declarer/dummy leads a fresh suit and >= 2 close contenders are in the SAME suit.
+    const suitCBonus = new Map();
+    const suitCDetails = new Map();
+    if (
+      actorDeclarerSide
+      && (context.trick || []).length === 0
+      && validScored.length >= 2
+      && samples.length >= 2
+    ) {
+      const closeBySuit = new Map();
+      for (const item of validScored) {
+        if ((bestScore - item.actorScore) <= 130 || (bestTricks - item.actorTricks) <= 0.35) {
+          const s = cardSuit(item.card);
+          const list = closeBySuit.get(s) || [];
+          list.push(item);
+          closeBySuit.set(s, list);
+        }
+      }
+      const myHand = context.visibleHands?.[context.seat] || [];
+      const partnerHand = context.visibleHands?.[(context.seat + 2) % 4] || [];
+      const lhoSeat = (context.seat + 1) % 4;
+      const rhoSeat = (context.seat + 3) % 4;
+      for (const [s, group] of closeBySuit.entries()) {
+        if (group.length < 2) continue;
+        const myRanks = myHand.filter((c) => cardSuit(c) === s).map(cardRank).sort((a, b) => a - b);
+        const partnerRanks = partnerHand.filter((c) => cardSuit(c) === s).map(cardRank).sort((a, b) => a - b);
+        if (!myRanks.length || !partnerRanks.length) continue;
+        const beliefSplits = samples.map((sample) => ({
+          lhoRanks: sample.world[lhoSeat].filter((c) => cardSuit(c) === s).map(cardRank),
+          rhoRanks: sample.world[rhoSeat].filter((c) => cardSuit(c) === s).map(cardRank),
+          weight: sample.weight ?? 1,
+        }));
+        const missingCount = (beliefSplits[0]?.lhoRanks.length ?? 0) + (beliefSplits[0]?.rhoRanks.length ?? 0);
+        if (missingCount < 2 || missingCount > 8) continue;
+        const suitEval = solveSingleSuitLite(myRanks, partnerRanks, beliefSplits);
+        if (suitEval.size >= 2) {
+          let bestSuitUtil = -Infinity;
+          const mapped = group.map((item) => {
+            const ev = suitEval.get(cardRank(item.card));
+            if (!ev) return null;
+            const util = ev.safetyProb * 0.55 + ev.expTricks * 0.45;
+            if (util > bestSuitUtil) bestSuitUtil = util;
+            return { card: item.card, util, expTricks: ev.expTricks, safetyProb: ev.safetyProb };
+          }).filter(Boolean);
+          mapped.sort((a, b) => b.util - a.util);
+          for (const m of mapped) {
+            // Subtle tiebreaker penalty for strictly inferior single-suit leads (up to -0.08 on searchScore).
+            const gap = Math.max(0, bestSuitUtil - m.util);
+            suitCBonus.set(m.card, -clamp(gap * 0.22, 0, 0.08));
+          }
+          if (mapped.length >= 2 && mapped[0].util - mapped[mapped.length - 1].util > 0.015) {
+            const worst = mapped[mapped.length - 1];
+            suitCDetails.set(mapped[0].card, {
+              used: true,
+              suit: s,
+              selectedExp: mapped[0].expTricks,
+              selectedSafe: mapped[0].safetyProb,
+              runnerUpCard: worst.card,
+              runnerUpExp: worst.expTricks,
+              runnerUpSafe: worst.safetyProb,
+            });
           }
         }
       }
     }
 
-    const pimcWeight = options.dds && options.pimc ? clamp(Number(options.pimcWeight ?? 0.25), 0, 1) : 1;
-    const rawEvaluated = candidates.map((candidate, index) => {
-      const value = values[index];
-      const ddsTricks = weightedMean(value.dds, value.ddsW);
-      const pimcTricks = weightedMean(value.pimc, value.pimcW);
-      const tricks = ddsTricks == null ? pimcTricks : pimcTricks == null ? ddsTricks : ddsTricks * (1 - pimcWeight) + pimcTricks * pimcWeight;
-      const ddsScore = weightedMean(value.ddsScore, value.ddsW);
-      const pimcScore = weightedMean(value.pimcScore, value.pimcW);
-      const actorScore = ddsScore == null ? pimcScore : pimcScore == null ? ddsScore : ddsScore * (1 - pimcWeight) + pimcScore * pimcWeight;
-      const ddsMake = weightedMean(value.ddsMake, value.ddsW);
-      const pimcMake = weightedMean(value.pimcMake, value.pimcW);
-      const makeProbability = ddsMake != null
-        ? (pimcMake != null ? ddsMake * (1 - pimcWeight) + pimcMake * pimcWeight : ddsMake)
-        : (pimcMake ?? 0);
-      if (tricks == null || actorScore == null) return { ...candidate, searchScore: null };
-      const actorTricks = actorDeclarerSide ? tricks : 13 - tricks;
-      const goalProbability = actorDeclarerSide ? makeProbability : 1 - makeProbability;
-      return {
-        ...candidate,
-        ddsTricks,
-        pimcTricks,
-        makeProbability,
-        actorScore,
-        actorTricks,
-        goalProbability,
-      };
-    });
-    const validScored = rawEvaluated.filter((item) => item.actorScore != null);
-    const bestScore = validScored.length ? Math.max(...validScored.map((item) => item.actorScore)) : 0;
-    const bestTricks = validScored.length ? Math.max(...validScored.map((item) => item.actorTricks)) : 0;
-    const bestGoal = validScored.length ? Math.max(...validScored.map((item) => item.goalProbability)) : 0;
+    // 4C. Dead-Contract Pseudo-Squeeze Pressure Fallback
+    // When declarer is down 1 in every DD world (bestGoal < 0.05 and short by <= 1 trick),
+    // break ties among DD-near-tied plays using imperfect-information blind-defender rollouts
+    // and running-winner discard pressure.
+    const pseudoBonus = new Map();
+    const pseudoDetails = new Map();
+    if (
+      actorDeclarerSide
+      && ddsSolves > 0
+      && bestGoal < 0.05
+      && (target - bestTricks) <= 1.05
+      && futureTricks >= 3
+      && validScored.length >= 2
+    ) {
+      const tiedContenders = validScored.filter((item) => (bestTricks - item.actorTricks) <= 0.15);
+      if (tiedContenders.length >= 2) {
+        const maxRollouts = Math.min(samples.length, 12);
+        const rolloutWorlds = samples.length <= maxRollouts
+          ? samples
+          : Array.from({ length: maxRollouts }, (_, i) => samples[Math.floor((i * samples.length) / maxRollouts)]);
+        const rawPseudo = tiedContenders.map((item) => {
+          let makeRate = 0;
+          let avgTricks = 0;
+          let count = 0;
+          for (const sample of rolloutWorlds) {
+            if (performance.now() >= deadline) break;
+            const tr = simulateImperfectWorld(context, sample.world, item.card, random);
+            makeRate += tr >= target ? 1 : 0;
+            avgTricks += tr;
+            count += 1;
+            pimcPlayouts += 1;
+          }
+          const impMake = count ? makeRate / count : 0;
+          const impTricks = count ? avgTricks / count : item.actorTricks;
+          const pressure = computeRunningWinnerPressure(context, item.card);
+          return {
+            card: item.card,
+            impMake,
+            pressure,
+            score: impMake * 0.55 + pressure * 0.35 + clamp((impTricks - bestTricks) * 0.2, -0.1, 0.25),
+          };
+        });
+        const maxPseudo = Math.max(...rawPseudo.map((p) => p.score));
+        const minPseudo = Math.min(...rawPseudo.map((p) => p.score));
+        if (maxPseudo > minPseudo + 1e-4) {
+          for (const p of rawPseudo) {
+            const norm = (p.score - minPseudo) / (maxPseudo - minPseudo);
+            // Apply as a downward penalty on lower-pressure plays so tied baseSearch=1.0 cards separate cleanly.
+            pseudoBonus.set(p.card, -(1 - norm) * 0.085);
+            pseudoDetails.set(p.card, {
+              used: true,
+              pressure: p.pressure,
+              imperfectMakeRate: p.impMake,
+            });
+          }
+        }
+      }
+    }
+
     const evaluated = rawEvaluated.map((item) => {
       if (item.actorScore == null) return item;
       const scoreGap = Math.max(0, bestScore - item.actorScore);
@@ -1683,9 +2653,11 @@
       const scoreComponent = Math.exp(-scoreGap / 200);
       const trickComponent = Math.exp(-trickGap * 1.1);
       const goalComponent = Math.exp(-goalGap * 3.0);
+      const baseSearch = clamp(0.65 * scoreComponent + 0.25 * goalComponent + 0.10 * trickComponent, 0, 1);
+      const adj = (suitCBonus.get(item.card) ?? 0) + (pseudoBonus.get(item.card) ?? 0);
       return {
         ...item,
-        searchScore: clamp(0.65 * scoreComponent + 0.25 * goalComponent + 0.10 * trickComponent, 0, 1),
+        searchScore: clamp(baseSearch + adj, 0, 1),
       };
     });
 
@@ -1700,20 +2672,54 @@
           ...options,
           searchWeight: isOpeningLead
             ? Math.min(Number(options.searchWeight ?? 0.78), openingLeadCap)
-            : Math.max(Number(options.searchWeight ?? 0.78), exactAll ? 0.94 : 0.90),
+            : Math.max(Number(options.searchWeight ?? 0.78), exactAll ? 0.94 : (twoPlyUsed ? 0.93 : 0.90)),
         }
       : options;
     const ranked = combineCandidates(evaluated, playOptions);
+    const chosen = ranked[0];
+    const neuralOrder = [...request.candidates].sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
+    const chosenNeuralRank = neuralOrder.findIndex((c) => c.card === chosen.card) + 1;
+    const chosenNeuralPrior = chosen.neuralScore ?? chosen.score ?? 0;
+    const exactWorldCount = samples.filter((sample) => sample.exact).length;
+    const unseenCards = (context.handSizes || []).reduce(
+      (sum, size, seatIdx) => sum + (context.visibleHands?.[seatIdx] == null ? (size || 0) : 0),
+      0,
+    );
+    const twoPlyRunnerUp = twoPlyUsed
+      ? ranked.find((item) => item.card !== chosen.card && item.twoPlyGoal != null)
+      : null;
+    const techniques = {
+      unprunedCandidate: (ddsSolves > 0 && chosenNeuralRank > 1 && (chosenNeuralRank > 6 || chosenNeuralPrior < 0.14))
+        ? { used: true, neuralRank: chosenNeuralRank, neuralPrior: chosenNeuralPrior }
+        : null,
+      twoPlyLookahead: (twoPlyUsed && chosen.twoPlyGoal != null)
+        ? {
+            used: true,
+            selectedGoal: chosen.twoPlyGoal,
+            runnerUpCard: twoPlyRunnerUp?.card ?? null,
+            runnerUpGoal: twoPlyRunnerUp?.twoPlyGoal ?? null,
+          }
+        : null,
+      suitCLite: suitCDetails.get(chosen.card) || null,
+      pseudoSqueeze: pseudoDetails.get(chosen.card) || null,
+      exactEndgame: exactWorldCount > 0
+        ? { used: true, exactWorlds: exactWorldCount, unseenCards }
+        : null,
+      adaptiveSampling: (slamBoostApplied || secondWaveApplied)
+        ? { slamBoost: slamBoostApplied, secondWave: secondWaveApplied, worlds: samples.length }
+        : null,
+    };
     return {
-      selected: ranked[0].card,
+      selected: chosen.card,
       candidates: ranked,
       stats: {
         worlds: samples.length,
-        exactWorlds: samples.filter((sample) => sample.exact).length,
+        exactWorlds: exactWorldCount,
         ddsSolves,
         pimcPlayouts,
         errors,
         durationMs: Math.max(1, Math.round(performance.now() - started)),
+        techniques,
       },
     };
   }
@@ -1855,7 +2861,7 @@
       searchWeight: 0.78,
       pimcWeight: 0.1,
       playouts: 1,
-      maxExactWorlds: 512,
+      maxExactWorlds: 1024,
       ...request.options,
     };
     if (!options.search || (!options.dds && !options.pimc)) {
@@ -1878,7 +2884,9 @@
     auctionComplete,
     bidIdForAction,
     chooseHeuristicBid,
+    chooseSingleDummyDefenderCard,
     combineCandidates,
+    computeRunningWinnerPressure,
     doubledState,
     evaluateDecision,
     handMetrics,
@@ -1892,8 +2900,11 @@
     sampleWorlds,
     scoreContract,
     scoreParsedMeaning,
+    selectDistinctCandidates,
     simulateFromStart,
+    simulateImperfectWorld,
     simulateWorld,
+    solveSingleSuitLite,
     trickWinner,
   };
   root.HybridWorkerCore = api;
