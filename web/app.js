@@ -135,6 +135,7 @@ let southAutoPlay = false;
 let showAllHands = loadSavedShowAllHands();
 let scoredDeal = null;
 let resultShownDeal = null;
+let postmortemState = { dealNumber: null, status: "idle", report: null, error: null };
 let remoteUsedOnDeal = false;
 let boardOverNotifiedDeal = null;
 let remotePausedError = null;
@@ -1156,9 +1157,160 @@ function updateResultDialog() {
     }
   }
 
+  renderPostmortemPanel();
+
   if (resultShownDeal !== game.dealNumber && !$("#result-dialog").open) {
     resultShownDeal = game.dealNumber;
     $("#result-dialog").showModal();
+  }
+}
+
+function renderPostmortemPanel() {
+  const reviewBtn = $("#open-result-review");
+  if (reviewBtn) {
+    reviewBtn.hidden = game.phase !== "complete";
+  }
+  const runBtn = $("#run-postmortem");
+  const container = $("#result-postmortem");
+  if (!container) return;
+
+  const isCurrent = postmortemState.dealNumber === game.dealNumber;
+  const status = isCurrent ? postmortemState.status : "idle";
+
+  if (runBtn) {
+    runBtn.disabled = status === "loading" || game.phase !== "complete";
+    runBtn.textContent = status === "loading"
+      ? "Analyzing…"
+      : status === "ready"
+        ? "Re-run postmortem"
+        : "52-ply postmortem";
+  }
+
+  if (status === "idle") {
+    container.hidden = true;
+    container.innerHTML = "";
+    return;
+  }
+
+  if (status === "loading") {
+    container.hidden = false;
+    container.innerHTML = `
+      <div class="result-postmortem-head">
+        <span>52-ply DDS Postmortem</span>
+      </div>
+      <p class="result-postmortem-status">Solving double-dummy Par and checking every played card…</p>
+    `;
+    return;
+  }
+
+  if (status === "error") {
+    container.hidden = false;
+    container.innerHTML = `
+      <div class="result-postmortem-head">
+        <span>52-ply DDS Postmortem</span>
+      </div>
+      <p class="result-postmortem-status is-error">${escapeHTML(postmortemState.error || "Postmortem failed.")}</p>
+    `;
+    return;
+  }
+
+  const report = postmortemState.report;
+  if (!report) {
+    container.hidden = true;
+    container.innerHTML = "";
+    return;
+  }
+
+  const tagClass = (tag) => {
+    if (tag === "PAR_CONTRACT" || tag === "GOOD_SACRIFICE" || tag === "SOLID_CONTRACT" || tag === "PAR_PASSED_OUT") {
+      return "pm-tag";
+    }
+    if (tag === "MISSED_SLAM" || tag === "MISSED_GAME" || tag === "OVERBID" || tag === "PASSED_OUT_GAME") {
+      return "pm-tag is-bad";
+    }
+    return "pm-tag is-warn";
+  };
+  const tagLabel = (tag) => tag.replace(/_/g, " ");
+  const fmtImp = (v) => (v > 0 ? `+${v}` : `${v}`);
+
+  const tagsHtml = (report.bidding?.tags || [])
+    .map((t) => `<span class="${tagClass(t)}">${escapeHTML(tagLabel(t))}</span>`)
+    .join("");
+
+  const mistakes = report.play?.mistakes || [];
+  const roleLabel = {
+    OPENING_LEAD: "Lead",
+    DECL: "Decl",
+    DUMMY: "Dummy",
+    DEF: "Def",
+  };
+  const mistakesHtml = mistakes.length
+    ? `<ul class="result-postmortem-list">${mistakes.map((m) => {
+        const bestText = m.bestLabels.slice(0, 3).join("/");
+        return `<li class="result-postmortem-item">
+          <div>
+            <strong>T${m.trick} · ${escapeHTML(roleLabel[m.role] || m.role)} (${escapeHTML(m.seatShort)})</strong>
+            played ${escapeHTML(m.playedLabel)} → best ${escapeHTML(bestText)}
+          </div>
+          <span class="pm-cost">-${m.costTricks}T${m.costImps ? ` / -${m.costImps} IMP` : ""}</span>
+        </li>`;
+      }).join("")}</ul>`
+    : `<p class="result-postmortem-empty">Zero trick-losing plays across all ${report.play?.solves || 0} DDS solves.</p>`;
+
+  container.hidden = false;
+  container.innerHTML = `
+    <div class="result-postmortem-head">
+      <span>52-ply Postmortem · ${report.durationMs} ms</span>
+      <div class="result-postmortem-tags">${tagsHtml}</div>
+    </div>
+    <div class="result-postmortem-metrics">
+      <div><span>Par</span><strong>${escapeHTML(report.par?.label || "—")}</strong></div>
+      <div><span>DD vs Actual</span><strong>${report.play?.ddTricks ?? "—"} DD / ${report.play?.actualTricks ?? "—"} made</strong></div>
+      <div><span>Bid / Play IMP</span><strong>${escapeHTML(fmtImp(report.bidding?.biddingImpVsParDeclarer ?? 0))} / ${escapeHTML(fmtImp(report.play?.playImpDiffDeclarer ?? 0))}</strong></div>
+    </div>
+    ${mistakesHtml}
+  `;
+}
+
+async function runDealPostmortem() {
+  if (game.phase !== "complete") return;
+  const dealNum = game.dealNumber;
+  postmortemState = { dealNumber: dealNum, status: "loading", report: null, error: null };
+  renderPostmortemPanel();
+
+  try {
+    const board = {
+      hands: game.initialHands.map((hand) => [...hand]),
+      vulnerability: "None",
+      contract: game.contract
+        ? {
+            level: game.contract.level,
+            denomination: game.contract.denomination,
+            declarer: game.declarer,
+            doubled: game.doubled,
+          }
+        : null,
+      doubled: game.doubled,
+      trickHistory: game.trickHistory.map((trick) => ({
+        leader: trick.leader,
+        winner: trick.winner,
+        cards: trick.cards.map((play) => ({ seat: play.seat, card: play.card })),
+      })),
+      actualDeclarerTricks: game.result?.declarerTricks ?? null,
+    };
+    const report = await bot.analyzePostmortem(board);
+    if (game.dealNumber !== dealNum) return;
+    postmortemState = { dealNumber: dealNum, status: "ready", report, error: null };
+    renderPostmortemPanel();
+  } catch (error) {
+    if (game.dealNumber !== dealNum) return;
+    postmortemState = {
+      dealNumber: dealNum,
+      status: "error",
+      report: null,
+      error: error?.message || "Postmortem analysis failed.",
+    };
+    renderPostmortemPanel();
   }
 }
 
@@ -1178,6 +1330,7 @@ function render() {
   renderEngine();
   renderBiddingSystemControls();
   renderOpponentControls();
+  renderPostmortemPanel();
   updateResultDialog();
 }
 
@@ -1457,6 +1610,7 @@ function resetDealUiState() {
   latestTechniqueNote = null;
   scoredDeal = null;
   resultShownDeal = null;
+  postmortemState = { dealNumber: null, status: "idle", report: null, error: null };
   remoteUsedOnDeal = false;
   boardOverNotifiedDeal = null;
   remotePausedError = null;
@@ -1552,6 +1706,13 @@ function bindEvents() {
   $("#technique-switch-deal").addEventListener("click", openDealsDialog);
   $("#technique-watch-bot").addEventListener("click", () => setSouthAutoPlay(!southAutoPlay));
   $("#result-select-deal").addEventListener("click", openDealsDialog);
+  $("#run-postmortem")?.addEventListener("click", runDealPostmortem);
+  $("#open-result-review")?.addEventListener("click", () => {
+    if (game.phase === "complete") {
+      updateResultDialog();
+      if (!$("#result-dialog").open) $("#result-dialog").showModal();
+    }
+  });
   $("#deal-random-play").addEventListener("click", newDeal);
   $("#specialized-deals-list").addEventListener("click", (event) => {
     const btn = event.target.closest("button[data-deal-id]");

@@ -200,4 +200,32 @@ export class HybridSearchClient {
       });
     });
   }
+
+  async analyzePostmortem(board, timeoutMs = 15000) {
+    if (!this.worker && !this.options.enabled) {
+      // Allow on-demand postmortem even if live hybrid search was toggled off.
+      const prev = this.options.enabled;
+      this.options.enabled = true;
+      try {
+        await this.init();
+      } finally {
+        this.options.enabled = prev;
+      }
+    } else {
+      await this.init();
+    }
+    const id = this.nextId++;
+    return new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new Error(`Postmortem analysis timed out after ${timeoutMs} ms.`));
+      }, timeoutMs);
+      this.pending.set(id, { resolve, reject, timeout });
+      this.worker.postMessage({
+        type: "postmortem",
+        id,
+        board,
+      });
+    });
+  }
 }

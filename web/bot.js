@@ -4,6 +4,7 @@ import { BenEngine } from "./ben.js";
 import { HybridSearchClient, normalizeHybridOptions } from "./hybrid.js";
 import { TdslBidder } from "./tdsl.js";
 import { buildPlayTechniqueExplanation } from "./specialized-deals.js";
+import { explainFallbackBid } from "./fallback-explanations.js";
 
 function elapsedSince(started) {
   return Math.max(1, Math.round(performance.now() - started));
@@ -246,6 +247,10 @@ export class BridgeBot {
     this.hybrid.cancel();
   }
 
+  async analyzePostmortem(board) {
+    return this.hybrid.analyzePostmortem(board);
+  }
+
   async neuralBidEvaluation(context) {
     await this.benReady;
     if (this.ben.status !== "ready") return null;
@@ -330,13 +335,38 @@ export class BridgeBot {
       }
     }
 
+    const attachFallbackExplanation = (rawAction, engineLabel) => {
+      const synthesized = explainFallbackBid(rawAction, context.auctionLog, context.seat);
+      const enrichedAction = {
+        ...rawAction,
+        alert: synthesized.alert,
+        means: synthesized.means,
+        requires: synthesized.requires,
+        explanation: synthesized.explanation,
+        ruleSet: synthesized.ruleSet,
+      };
+      const decisionExplanation = tdslFallbackNote
+        ? `${synthesized.explanation} (${tdslFallbackNote})`
+        : synthesized.explanation;
+      return {
+        action: enrichedAction,
+        meta: {
+          alert: synthesized.alert,
+          means: synthesized.means,
+          requires: synthesized.requires,
+          ruleSet: engineLabel ? `${synthesized.ruleSet}:${engineLabel}` : synthesized.ruleSet,
+          explanation: decisionExplanation,
+        },
+      };
+    };
+
     const neural = await this.neuralBidEvaluation(context);
     if (neural) {
       let searchError = null;
       try {
         const result = await this.search(context, neural, "bid");
         if (result) {
-          const selected = actionForBidId(result.selected);
+          const { action: selected, meta } = attachFallbackExplanation(actionForBidId(result.selected), "hybrid");
           this.emitDecision({
             ...neural.decision,
             engine: "Hybrid",
@@ -346,7 +376,7 @@ export class BridgeBot {
             durationMs: elapsedSince(started),
             stats: result.stats,
             searchWeight: this.hybridOptions.searchWeight,
-            ...(tdslFallbackNote ? { explanation: tdslFallbackNote } : {}),
+            ...meta,
           });
           return selected;
         }
@@ -354,13 +384,15 @@ export class BridgeBot {
         searchError = error;
         console.warn("Hybrid auction search failed; keeping the BEN bid.", error);
       }
+      const { action: neuralAction, meta } = attachFallbackExplanation(neural.action, "ben");
       this.emitDecision({
         ...neural.decision,
+        selected: neuralAction,
         durationMs: elapsedSince(started),
-        ...(tdslFallbackNote ? { explanation: tdslFallbackNote } : {}),
+        ...meta,
         error: searchError?.message ?? this.neuralFailure?.message ?? this.ben.error?.message,
       });
-      return neural.action;
+      return neuralAction;
     }
 
     let action;
@@ -394,20 +426,21 @@ export class BridgeBot {
       model = "bridge_bot.wasm";
     }
 
+    const { action: enrichedFallback, meta } = attachFallbackExplanation(action, engine.toLowerCase());
     this.emitDecision({
       phase: "bid",
       stage: "auction",
       seat: context.seat,
       engine,
       model,
-      selected: action,
+      selected: enrichedFallback,
       candidates: [],
       legalCount: context.legalBidIds?.length ?? 36,
       durationMs: elapsedSince(started),
-      ...(tdslFallbackNote ? { explanation: tdslFallbackNote } : {}),
+      ...meta,
       error: this.neuralFailure?.message ?? this.ben.error?.message,
     });
-    return action;
+    return enrichedFallback;
   }
 
   async play(context) {

@@ -945,7 +945,7 @@
       .filter((card) => cardSuit(card) === targetSuit && !seenBySeat[seat].has(card))
       .map((card) => cardRank(card));
 
-    const maxTricksToScan = Math.min(allTricks.length, 8);
+    const maxTricksToScan = allTricks.length;
     for (let ti = 0; ti < maxTricksToScan; ti += 1) {
       const plays = allTricks[ti];
       if (!plays.length) continue;
@@ -2298,12 +2298,20 @@
     const past = (context.trickHistory || []).filter((trick) => trick.winner % 2 === context.declarer % 2).length;
     const totalBudget = Math.max(50, deadline - started);
 
-    // Adaptive sample count: deepen sampling in slams / high-level declarer contracts when time allows.
+    // Adaptive sample count: deepen sampling in slams and early 3NT+ declarer contracts when time allows.
+    const playedCardsCount = (context.trickHistory?.length ?? 0) * 4 + (context.trick?.length ?? 0);
     const baseSamples = clamp(Math.round(options.samples || 20), 1, 32);
     const slamBoostApplied = (context.contract?.level ?? 0) >= 6 && totalBudget >= 800 && baseSamples < 28;
+    const earlyNtBoostApplied = !slamBoostApplied
+      && actorDeclarerSide
+      && playedCardsCount < 16
+      && (context.contract?.level ?? 0) >= 3
+      && context.contract?.denomination === 4
+      && totalBudget >= 700
+      && baseSamples < 24;
     const highLevelBoost = slamBoostApplied
       ? Math.min(32, Math.max(baseSamples, 28))
-      : baseSamples;
+      : (earlyNtBoostApplied ? Math.min(32, Math.max(baseSamples, 24)) : baseSamples);
     const sampleOpts = { ...options, samples: highLevelBoost };
     const samples = sampleWorlds({ ...context, phase: "play" }, sampleOpts, random);
     let secondWaveApplied = false;
@@ -2471,10 +2479,22 @@
       );
       const contenders = sortedForTwoPly.filter((item, idx) => (
         idx === 0
-        || (bestScore - item.actorScore <= 140)
-        || (bestGoal - item.goalProbability <= 0.14)
-        || (bestTricks - item.actorTricks <= 0.35)
-      )).slice(0, 3);
+        || (bestScore - item.actorScore <= 160)
+        || (bestGoal - item.goalProbability <= 0.16)
+        || (bestTricks - item.actorTricks <= 0.65)
+      )).slice(0, 5);
+      // Retain at least one low spot card (rank <= 7 within 1.0 trick) so count-rectification ducks are explored.
+      if (contenders.length && contenders.every((item) => cardRank(item.card) > 7)) {
+        const lowCands = sortedForTwoPly.filter(
+          (item) => cardRank(item.card) <= 7 && (bestTricks - item.actorTricks) <= 1.0,
+        );
+        if (lowCands.length) {
+          const duckCand = lowCands[0];
+          if (!contenders.some((c) => c.card === duckCand.card)) {
+            contenders.push(duckCand);
+          }
+        }
+      }
 
       if (contenders.length >= 2) {
         const twoPly = await evaluateTwoPlyLookahead({
@@ -2645,6 +2665,39 @@
       }
     }
 
+    // 4D. Off-suit & Trump Conservation Tiebreaker on DDS Ties
+    // When void in the led suit and multiple plays tie in DDS output, prefer discarding the lowest
+    // non-trump spot card over unnecessarily ruffing (especially partner's trick) or pitching honors.
+    const conserveBonus = new Map();
+    const activeTrick = context.trick || [];
+    if (activeTrick.length > 0 && validScored.length >= 2) {
+      const ledSuit = cardSuit(activeTrick[0].card);
+      const isVoidInLead = validScored.every((item) => cardSuit(item.card) !== ledSuit);
+      if (isVoidInLead) {
+        const trumpSuit = context.contract?.denomination;
+        const tiedPool = validScored.filter(
+          (item) => (bestTricks - item.actorTricks) <= 0.03 && (bestScore - item.actorScore) <= 15,
+        );
+        if (tiedPool.length >= 2) {
+          const curWinner = trickWinner(activeTrick, trumpSuit);
+          const partnerWinning = curWinner % 2 === context.seat % 2;
+          const hasNonTrump = tiedPool.some((item) => trumpSuit === 4 || cardSuit(item.card) !== trumpSuit);
+          for (const item of tiedPool) {
+            const s = cardSuit(item.card);
+            const r = cardRank(item.card);
+            const isTrumpCard = trumpSuit !== 4 && s === trumpSuit;
+            if (isTrumpCard && hasNonTrump) {
+              conserveBonus.set(item.card, partnerWinning ? -0.05 : -0.025);
+            } else if (!isTrumpCard) {
+              // Mildly prefer lower spot cards over honors/high cards on exact ties.
+              const honorPenalty = r >= 11 ? 0.012 : 0;
+              conserveBonus.set(item.card, -(honorPenalty + (r - 2) * 0.0018));
+            }
+          }
+        }
+      }
+    }
+
     const evaluated = rawEvaluated.map((item) => {
       if (item.actorScore == null) return item;
       const scoreGap = Math.max(0, bestScore - item.actorScore);
@@ -2654,7 +2707,7 @@
       const trickComponent = Math.exp(-trickGap * 1.1);
       const goalComponent = Math.exp(-goalGap * 3.0);
       const baseSearch = clamp(0.65 * scoreComponent + 0.25 * goalComponent + 0.10 * trickComponent, 0, 1);
-      const adj = (suitCBonus.get(item.card) ?? 0) + (pseudoBonus.get(item.card) ?? 0);
+      const adj = (suitCBonus.get(item.card) ?? 0) + (pseudoBonus.get(item.card) ?? 0) + (conserveBonus.get(item.card) ?? 0);
       return {
         ...item,
         searchScore: clamp(baseSearch + adj, 0, 1),
@@ -2705,8 +2758,13 @@
       exactEndgame: exactWorldCount > 0
         ? { used: true, exactWorlds: exactWorldCount, unseenCards }
         : null,
-      adaptiveSampling: (slamBoostApplied || secondWaveApplied)
-        ? { slamBoost: slamBoostApplied, secondWave: secondWaveApplied, worlds: samples.length }
+      adaptiveSampling: (slamBoostApplied || earlyNtBoostApplied || secondWaveApplied)
+        ? {
+            slamBoost: slamBoostApplied,
+            earlyNtBoost: earlyNtBoostApplied,
+            secondWave: secondWaveApplied,
+            worlds: samples.length,
+          }
         : null,
     };
     return {

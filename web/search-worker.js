@@ -1,5 +1,6 @@
 importScripts("./dds-core.js");
 importScripts("./hybrid-worker-core.js");
+importScripts("./postmortem-core.js");
 
 class DdsWorkerClient {
   constructor({ onStatus } = {}) {
@@ -187,6 +188,20 @@ self.onmessage = async (event) => {
   }
   if (message.type === "ping") {
     self.postMessage({ type: "pong", id: message.id });
+    return;
+  }
+  if (message.type === "postmortem") {
+    try {
+      await initialize();
+      ddsClient.beginEvaluation();
+      if (!ddsClient.available) {
+        throw ddsClient.error || new Error("DDS WebAssembly solver is unavailable for postmortem analysis.");
+      }
+      const result = await PostmortemCore.analyzeBoard(message.board, ddsClient);
+      self.postMessage({ type: "result", id: message.id, result });
+    } catch (error) {
+      self.postMessage({ type: "error", id: message.id, message: error?.message || String(error) });
+    }
     return;
   }
   if (message.type !== "evaluate") return;
