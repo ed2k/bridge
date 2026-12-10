@@ -274,9 +274,7 @@ export class BridgeBot {
     const options = this.hybridOptions;
     if (!evaluation || !options.enabled || !options.search || (!options.dds && !options.pimc)) return null;
     if (this.hybridStatus === "error") throw this.hybrid.error || new Error("Hybrid worker is unavailable.");
-    const candidates = phase === "play"
-      ? evaluation.ranked
-      : evaluation.ranked.slice(0, options.candidateCount);
+    const candidates = evaluation.ranked;
     const result = await this.hybrid.evaluate({
       phase,
       seed: stableSeed(context),

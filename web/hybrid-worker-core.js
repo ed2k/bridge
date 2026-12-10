@@ -449,8 +449,8 @@
             // 1H / 1S opening: 11-21 HCP, 5+ card major
             if (hcp < 11) logL -= (11 - hcp) * 0.65;
             else if (hcp > 21) logL -= (hcp - 21) * 0.5;
-            if (shape[denom] <= 3) logL -= 2.8;
-            else if (shape[denom] === 4) logL -= 1.3;
+            if (shape[denom] <= 3) logL -= 4.5;
+            else if (shape[denom] === 4) logL -= 3.0;
           } else if (level === 1 && (denom === 0 || denom === 1)) {
             // 1C / 1D opening: 11-21 HCP, 3+ minor
             if (hcp < 11) logL -= (11 - hcp) * 0.6;
@@ -466,7 +466,7 @@
             // Preempt: 7+ suit (or 8+ at 4-level), 4-11 HCP
             const wantLen = level >= 4 ? 7 : 6;
             if (shape[denom] < wantLen) logL -= (wantLen - shape[denom]) * 1.4;
-            if (hcp > 12) logL -= (hcp - 12) * 0.45;
+            if (hcp > 11) logL -= (hcp - 11) * 0.85;
           }
         } else if (isRebidOwn) {
           // Rebid of own suit (e.g. 1H - 1S - 2H or jump 3H): promises 6+ cards!
@@ -1166,7 +1166,7 @@
           return scored.slice(0, cap).map((item) => ({
             world: item.world,
             exact: true,
-            weight: Math.exp(clamp((item.logL - maxLogL) * 0.45, -6, 0)),
+            weight: Math.exp(clamp((item.logL - maxLogL) * 0.85, -10, 0)),
           }));
         }
         return enumerated.map((world) => ({ world, exact: true, weight: 1 }));
@@ -2732,13 +2732,22 @@
     const legalSet = new Set(legalBidIds(context.auctionLog, context.seat));
     const filteredCandidates = request.candidates.filter((candidate) => legalSet.has(candidate.id));
     const activePool = filteredCandidates.length ? filteredCandidates : request.candidates;
-    const candidates = activePool.slice(0, clamp(options.candidateCount || 3, 1, 8));
-    const neuralProbs = normalizeScores(candidates);
-    const values = candidates.map(() => ({ scores: [], goals: [], tricks: [], weights: [] }));
     const calls = (context.auctionLog || []).filter((call) => ["bid", "pass", "double", "redouble"].includes(call.type));
     const highestBid = [...calls].reverse().find((call) => call.type === "bid") || null;
     const actorHand = context.visibleHands?.[context.seat] || [];
     const actorMetrics = actorHand.length ? handMetrics(actorHand) : null;
+    const candidates = activePool.slice(0, clamp(options.candidateCount || 3, 1, 8));
+    if (legalSet.has(3) && highestBid && highestBid.seat % 2 !== context.seat % 2 && highestBid.level >= 4 && actorMetrics && !candidates.some((c) => c.id === 3)) {
+      const oppSuitLen = highestBid.denomination < 4 ? actorMetrics.shape[highestBid.denomination] : 0;
+      const strongPenaltyDouble = (oppSuitLen >= 5 && actorMetrics.hcp >= 10)
+        || (highestBid.level >= 5 && actorMetrics.hcp >= 14);
+      if (strongPenaltyDouble) {
+        const dblCand = activePool.find((c) => c.id === 3) || { id: 3, score: 0.25 };
+        candidates.push(dblCand);
+      }
+    }
+    const neuralProbs = normalizeScores(candidates);
+    const values = candidates.map(() => ({ scores: [], goals: [], tricks: [], weights: [] }));
     let ddsSolves = 0;
     let pimcPlayouts = 0;
     let errors = 0;
@@ -2818,10 +2827,12 @@
       if (candidate.id === 3 && highestBid && highestBid.seat % 2 !== context.seat % 2 && highestBid.level >= 2) {
         const oppSuitLen = highestBid.denomination < 4 && actorMetrics ? actorMetrics.shape[highestBid.denomination] : 0;
         const weakPenaltyHand = actorMetrics && actorMetrics.hcp <= 9 && oppSuitLen < 4;
+        const strongTrumpStack = actorMetrics && oppSuitLen >= 5 && actorMetrics.hcp >= 10;
+        const strongFiveLevelDefense = actorMetrics && highestBid.level >= 5 && actorMetrics.hcp >= 14;
         const isGameBid = highestBid.level >= 4 || (highestBid.level === 3 && highestBid.denomination === 4);
         if (weakPenaltyHand && (neuralProbs[index] ?? 0) < 0.45) {
           searchScore = clamp(searchScore - (isGameBid ? 0.35 : 0.22), 0, 1);
-        } else if (isGameBid && (neuralProbs[index] ?? 0) < 0.55 && goalProbability < 0.78) {
+        } else if (isGameBid && !strongTrumpStack && !strongFiveLevelDefense && (neuralProbs[index] ?? 0) < 0.55 && goalProbability < 0.78) {
           const ntGame = highestBid.level === 3 && highestBid.denomination === 4;
           searchScore = clamp(searchScore - (ntGame ? 0.28 : 0.20), 0, 1);
         }

@@ -57,7 +57,7 @@ const ACTION_PATHS = Object.freeze({
   play: "/play",
 });
 
-const REMOTE_TIMEOUT_MS = 15000;
+const REMOTE_TIMEOUT_MS = 40000;
 const MAX_RESPONSE_BYTES = 512 * 1024;
 
 function getAllowedHostPatterns() {
