@@ -7,6 +7,7 @@ class DdsWorkerClient {
     this.onStatus = onStatus;
     this.worker = null;
     this.readyPromise = null;
+    this.initTimer = null;
     this.pending = new Map();
     this.nextId = 1;
     this.available = false;
@@ -27,6 +28,10 @@ class DdsWorkerClient {
   }
 
   terminate() {
+    if (this.initTimer) {
+      clearTimeout(this.initTimer);
+      this.initTimer = null;
+    }
     this.worker?.terminate();
     this.worker = null;
     this.readyPromise = null;
@@ -41,7 +46,7 @@ class DdsWorkerClient {
     this.pending.clear();
   }
 
-  init(timeoutMs = 8000) {
+  init(timeoutMs = 10000) {
     if (this.available) return Promise.resolve(true);
     if (this.readyPromise) return this.readyPromise;
     if (this.attempted) return Promise.reject(this.error || new Error("DDS worker is unavailable."));
@@ -50,9 +55,17 @@ class DdsWorkerClient {
     this.error = null;
     this.readyPromise = new Promise((resolve, reject) => {
       let settled = false;
-      const timer = setTimeout(() => {
-        if (settled) return;
+      let worker = null;
+      const clearTimer = () => {
+        if (this.initTimer) {
+          clearTimeout(this.initTimer);
+          this.initTimer = null;
+        }
+      };
+      this.initTimer = setTimeout(() => {
+        if (settled || this.worker !== worker) return;
         settled = true;
+        clearTimer();
         this.error = new Error("DDS worker initialization timed out.");
         this.emitStatus(false, this.error);
         this.terminate();
@@ -60,10 +73,11 @@ class DdsWorkerClient {
       }, timeoutMs);
 
       try {
-        this.worker = new Worker("./dds-worker.js");
+        worker = new Worker(new URL("./dds-worker.js", self.location.href));
+        this.worker = worker;
       } catch (error) {
         settled = true;
-        clearTimeout(timer);
+        clearTimer();
         this.error = error;
         this.emitStatus(false, error);
         this.terminate();
@@ -71,12 +85,13 @@ class DdsWorkerClient {
         return;
       }
 
-      this.worker.onmessage = (event) => {
+      worker.onmessage = (event) => {
+        if (this.worker !== worker) return;
         const message = event.data || {};
         if (message.type === "ready") {
           if (settled) return;
           settled = true;
-          clearTimeout(timer);
+          clearTimer();
           if (message.dds) {
             this.available = true;
             this.error = null;
@@ -107,11 +122,12 @@ class DdsWorkerClient {
         }
       };
 
-      this.worker.onerror = (event) => {
+      worker.onerror = (event) => {
+        if (this.worker !== worker) return;
         const error = new Error(event.message || "DDS worker failed.");
         if (!settled) {
           settled = true;
-          clearTimeout(timer);
+          clearTimer();
           this.error = error;
           this.emitStatus(false, error);
           this.terminate();
@@ -124,7 +140,7 @@ class DdsWorkerClient {
         this.terminate();
       };
 
-      this.worker.postMessage({ type: "init" });
+      worker.postMessage({ type: "init" });
     });
     return this.readyPromise;
   }
@@ -170,6 +186,7 @@ class SuitCWorkerClient {
     this.onStatus = onStatus;
     this.worker = null;
     this.readyPromise = null;
+    this.initTimer = null;
     this.pending = new Map();
     this.nextId = 1;
     this.available = false;
@@ -190,6 +207,10 @@ class SuitCWorkerClient {
   }
 
   terminate() {
+    if (this.initTimer) {
+      clearTimeout(this.initTimer);
+      this.initTimer = null;
+    }
     this.worker?.terminate();
     this.worker = null;
     this.readyPromise = null;
@@ -204,7 +225,7 @@ class SuitCWorkerClient {
     this.pending.clear();
   }
 
-  init(timeoutMs = 8000) {
+  init(timeoutMs = 6000) {
     if (this.available) return Promise.resolve(true);
     if (this.readyPromise) return this.readyPromise;
     if (this.attempted) return Promise.reject(this.error || new Error("SuitC worker is unavailable."));
@@ -213,9 +234,17 @@ class SuitCWorkerClient {
     this.error = null;
     this.readyPromise = new Promise((resolve, reject) => {
       let settled = false;
-      const timer = setTimeout(() => {
-        if (settled) return;
+      let worker = null;
+      const clearTimer = () => {
+        if (this.initTimer) {
+          clearTimeout(this.initTimer);
+          this.initTimer = null;
+        }
+      };
+      this.initTimer = setTimeout(() => {
+        if (settled || this.worker !== worker) return;
         settled = true;
+        clearTimer();
         this.error = new Error("SuitC worker initialization timed out.");
         this.emitStatus(false, this.error);
         this.terminate();
@@ -223,10 +252,11 @@ class SuitCWorkerClient {
       }, timeoutMs);
 
       try {
-        this.worker = new Worker("./suitc-worker.js");
+        worker = new Worker(new URL("./suitc-worker.js", self.location.href));
+        this.worker = worker;
       } catch (error) {
         settled = true;
-        clearTimeout(timer);
+        clearTimer();
         this.error = error;
         this.emitStatus(false, error);
         this.terminate();
@@ -234,12 +264,13 @@ class SuitCWorkerClient {
         return;
       }
 
-      this.worker.onmessage = (event) => {
+      worker.onmessage = (event) => {
+        if (this.worker !== worker) return;
         const message = event.data || {};
         if (message.type === "ready") {
           if (settled) return;
           settled = true;
-          clearTimeout(timer);
+          clearTimer();
           if (message.suitc) {
             this.available = true;
             this.error = null;
@@ -270,11 +301,12 @@ class SuitCWorkerClient {
         }
       };
 
-      this.worker.onerror = (event) => {
+      worker.onerror = (event) => {
+        if (this.worker !== worker) return;
         const error = new Error(event.message || "SuitC worker failed.");
         if (!settled) {
           settled = true;
-          clearTimeout(timer);
+          clearTimer();
           this.error = error;
           this.emitStatus(false, error);
           this.terminate();
@@ -287,7 +319,7 @@ class SuitCWorkerClient {
         this.terminate();
       };
 
-      this.worker.postMessage({ type: "init" });
+      worker.postMessage({ type: "init" });
     });
     return this.readyPromise;
   }

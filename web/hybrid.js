@@ -52,6 +52,8 @@ export class HybridSearchClient {
     this.suitcError = null;
     this.worker = null;
     this.readyPromise = null;
+    this.initTimeout = null;
+    this.cancelInit = null;
     this.pending = new Map();
     this.nextId = 1;
     this.onStatus = onStatus;
@@ -91,12 +93,32 @@ export class HybridSearchClient {
       return Promise.reject(this.error);
     }
 
+    this.error = null;
+    this.suitcError = null;
     this.emitStatus("loading");
     this.readyPromise = new Promise((resolve, reject) => {
       let settled = false;
-      const timeout = setTimeout(() => {
+      let worker = null;
+
+      const finish = () => {
+        if (this.initTimeout) {
+          clearTimeout(this.initTimeout);
+          this.initTimeout = null;
+        }
+        this.cancelInit = null;
+      };
+
+      this.cancelInit = (reason) => {
         if (settled) return;
         settled = true;
+        finish();
+        reject(reason || new Error("Hybrid worker initialization cancelled."));
+      };
+
+      this.initTimeout = setTimeout(() => {
+        if (settled || this.worker !== worker) return;
+        settled = true;
+        finish();
         this.error = new Error("DDS worker initialization timed out.");
         this.emitStatus("error");
         this.terminate();
@@ -104,17 +126,19 @@ export class HybridSearchClient {
       }, 20000);
 
       try {
-        this.worker = new Worker(new URL("./search-worker.js", import.meta.url));
+        worker = new Worker(new URL("./search-worker.js", import.meta.url));
+        this.worker = worker;
       } catch (error) {
         settled = true;
-        clearTimeout(timeout);
+        finish();
         this.error = error;
         this.emitStatus("error");
         reject(error);
         return;
       }
 
-      this.worker.onmessage = (event) => {
+      worker.onmessage = (event) => {
+        if (this.worker !== worker) return;
         const message = event.data || {};
         if (message.type === "status") {
           this.ddsAvailable = Boolean(message.dds);
@@ -127,7 +151,7 @@ export class HybridSearchClient {
         if (message.type === "ready") {
           if (settled) return;
           settled = true;
-          clearTimeout(timeout);
+          finish();
           this.ddsAvailable = Boolean(message.dds);
           this.suitcAvailable = Boolean(message.suitc);
           this.error = message.error ? new Error(message.error) : null;
@@ -152,11 +176,12 @@ export class HybridSearchClient {
           pending.reject(new Error(message.message || "Hybrid worker failed."));
         }
       };
-      this.worker.onerror = (event) => {
+      worker.onerror = (event) => {
+        if (this.worker !== worker) return;
         const error = new Error(event.message || "Hybrid worker failed.");
         if (!settled) {
           settled = true;
-          clearTimeout(timeout);
+          finish();
           this.error = error;
           this.emitStatus("error");
           this.terminate();
@@ -165,7 +190,7 @@ export class HybridSearchClient {
         }
         this.failPending(error);
       };
-      this.worker.postMessage({ type: "init" });
+      worker.postMessage({ type: "init" });
     });
     return this.readyPromise;
   }
@@ -178,17 +203,31 @@ export class HybridSearchClient {
     this.pending.clear();
   }
 
-  terminate() {
+  terminate(reason = null) {
+    if (this.initTimeout) {
+      clearTimeout(this.initTimeout);
+      this.initTimeout = null;
+    }
+    const cancelInit = this.cancelInit;
+    this.cancelInit = null;
     if (this.worker) this.worker.terminate();
     this.worker = null;
     this.readyPromise = null;
+    if (cancelInit) {
+      cancelInit(reason || new Error("Hybrid worker terminated."));
+    }
   }
 
   cancel() {
+    if (this.pending.size === 0) return;
     const error = new Error("Hybrid search cancelled.");
     this.failPending(error);
-    this.terminate();
-    this.emitStatus("idle");
+    this.terminate(error);
+    if (this.options.enabled) {
+      this.init().catch(() => {});
+    } else {
+      this.emitStatus("idle");
+    }
   }
 
   async evaluate(request) {
