@@ -1,6 +1,7 @@
 export const DEFAULT_HYBRID_OPTIONS = Object.freeze({
   enabled: true,
   dds: true,
+  suitc: true,
   pimc: true,
   search: true,
   samples: 20,
@@ -20,6 +21,7 @@ export function normalizeHybridOptions(options = {}) {
   return {
     enabled: options.enabled !== false,
     dds: options.dds !== false,
+    suitc: options.suitc !== false,
     pimc: options.pimc !== false,
     search: options.search !== false,
     samples: clamp(Math.round(Number(options.samples) || DEFAULT_HYBRID_OPTIONS.samples), 1, 32),
@@ -45,7 +47,9 @@ export class HybridSearchClient {
     this.options = { ...DEFAULT_HYBRID_OPTIONS };
     this.status = "idle";
     this.ddsAvailable = false;
+    this.suitcAvailable = false;
     this.error = null;
+    this.suitcError = null;
     this.worker = null;
     this.readyPromise = null;
     this.pending = new Map();
@@ -56,7 +60,13 @@ export class HybridSearchClient {
   emitStatus(status = this.status, detail = {}) {
     this.status = status;
     try {
-      this.onStatus?.(status, { dds: this.ddsAvailable, error: this.error, ...detail });
+      this.onStatus?.(status, {
+        dds: this.ddsAvailable,
+        suitc: this.suitcAvailable,
+        error: this.error,
+        suitcError: this.suitcError,
+        ...detail,
+      });
     } catch (error) {
       console.warn("Hybrid status callback failed.", error);
     }
@@ -108,7 +118,9 @@ export class HybridSearchClient {
         const message = event.data || {};
         if (message.type === "status") {
           this.ddsAvailable = Boolean(message.dds);
+          this.suitcAvailable = Boolean(message.suitc);
           this.error = message.error ? new Error(message.error) : null;
+          this.suitcError = message.suitcError ? new Error(message.suitcError) : null;
           this.emitStatus(this.ddsAvailable ? "ready" : "pimc");
           return;
         }
@@ -116,10 +128,12 @@ export class HybridSearchClient {
           if (settled) return;
           settled = true;
           clearTimeout(timeout);
-          this.ddsAvailable = message.dds;
+          this.ddsAvailable = Boolean(message.dds);
+          this.suitcAvailable = Boolean(message.suitc);
           this.error = message.error ? new Error(message.error) : null;
-          this.emitStatus(this.error ? "pimc" : "ready");
-          resolve({ dds: this.ddsAvailable, error: this.error });
+          this.suitcError = message.suitcError ? new Error(message.suitcError) : null;
+          this.emitStatus(this.ddsAvailable ? "ready" : "pimc");
+          resolve({ dds: this.ddsAvailable, suitc: this.suitcAvailable, error: this.error });
           return;
         }
         if (message.type === "result") {

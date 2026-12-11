@@ -824,13 +824,19 @@ function renderHybridStatus(detail = bot.hybridDetail) {
   if (!bot.hybridOptions.enabled) {
     statusText.textContent = "Hybrid disabled. BEN neural policy remains active when available.";
   } else if (bot.hybridStatus === "loading") {
-    statusText.textContent = "Loading the single-threaded DDS WebAssembly worker…";
+    statusText.textContent = "Loading the single-threaded DDS and SuitC WebAssembly workers…";
   } else if (bot.hybridStatus === "error") {
     statusText.textContent = `Hybrid worker unavailable: ${detail.error?.message || bot.hybrid.error?.message || "unknown error"}. Neural and heuristic fallbacks remain active.`;
   } else if (bot.hybridStatus === "pimc") {
-    statusText.textContent = `DDS unavailable; PIMC rollouts remain active. ${detail.error?.message || ""}`.trim();
+    const suitcNote = detail.suitc && bot.hybridOptions.suitc ? " SuitC WASM ready." : "";
+    statusText.textContent = `DDS unavailable; PIMC rollouts remain active.${suitcNote} ${detail.error?.message || ""}`.trim();
   } else {
-    statusText.textContent = "DDS worker ready. Hidden hands are sampled from visible information only; no full deal is sent to search.";
+    const suitcNote = !bot.hybridOptions.suitc
+      ? "SuitC off (JS fallback)"
+      : detail.suitc
+        ? "SuitC WASM ready"
+        : "SuitC JS fallback";
+    statusText.textContent = `DDS ready · ${suitcNote}. Hidden hands are sampled from visible information only; no full deal is sent to search.`;
   }
 }
 
@@ -855,6 +861,7 @@ function syncHybridControls() {
   const options = bot.hybridOptions;
   $("#hybrid-enabled").checked = options.enabled;
   $("#hybrid-dds").checked = options.dds;
+  if ($("#hybrid-suitc")) $("#hybrid-suitc").checked = options.suitc;
   $("#hybrid-pimc").checked = options.pimc;
   $("#hybrid-search").checked = options.search;
   $("#hybrid-samples").value = String(options.samples);
@@ -872,6 +879,7 @@ function applyHybridControls() {
   bot.setHybridOptions({
     enabled: $("#hybrid-enabled").checked,
     dds: $("#hybrid-dds").checked,
+    suitc: $("#hybrid-suitc") ? $("#hybrid-suitc").checked : true,
     pimc: $("#hybrid-pimc").checked,
     search: $("#hybrid-search").checked,
     samples: Number($("#hybrid-samples").value),

@@ -29,8 +29,8 @@ Modifications made for Bridge Room on 2026-11-23:
     DDS/PIMC/search evaluation, and a heuristic WebAssembly/JavaScript fallback.
   - The hybrid layer is an independent port of the published high-level BEN
     pipeline. It does not include BEN's native BGADLL playout library, BBA,
-    SuitC, claims, or every upstream carding adjustment, and is not represented
-    as producing full upstream BEN-equivalent play.
+    claims, or every upstream carding adjustment, and is not represented as
+    producing full upstream BEN-equivalent play.
 
 The BEN-derived files and quantized models are provided under GPL-3.0. The
 corresponding JavaScript source is included in this distribution. The pinned
@@ -62,14 +62,32 @@ provided under the MIT license; see ./DDS-WRAPPER-MIT.txt. The DDS solver and
 generated WebAssembly artifact are provided under Apache-2.0. There is no
 WARRANTY for the DDS-derived work, to the extent permitted by applicable law.
 
+SuitC single-suit combination solver
+------------------------------------
+Project: SuitC (Single-Suit Combination Solver)
+Copyright: 2008-2026 Gerrit A. van der Velde; 2024-2026 Thorvald Aagaard (build system, tests and documentation)
+License: MIT License
+License text: ./SUITC-MIT.txt
+
+Vendored build artifacts:
+  ../assets/suitc/suitc_web_wasm.js
+  ../assets/suitc/suitc_web_wasm.wasm
+
+Modifications made for Bridge Room:
+  - Compiled SuitC as a single-threaded Emscripten WebAssembly module without
+    pthread/SharedArrayBuffer requirements for ordinary static hosting.
+  - Added the JavaScript SuitCBridge wrapper (../suitc-core.js), dedicated
+    worker (../suitc-worker.js), touching-rank deduplication, result caching,
+    and automatic fallback to pure-JS SuitC-Lite when unavailable or timed out.
+
 Bridge Room hybrid research layer
 ----------------------------------
-The files ../hybrid.js, ../search-worker.js, ../dds-core.js, and
-../hybrid-worker-core.js implement an independent browser research layer:
+The files ../hybrid.js, ../search-worker.js, ../dds-core.js, ../suitc-core.js,
+and ../hybrid-worker-core.js implement an independent browser research layer:
 information-set sampling from visible cards only, exact enumeration for small
-hidden-card sets, sampled-deal DDS evaluation, deterministic constrained PIMC
-playouts, heuristic auction rollouts, duplicate-score comparison, bounded time
-and sample budgets, and neural/search value merging.
+hidden-card sets, sampled-deal DDS evaluation, SuitC single-suit analysis,
+deterministic constrained PIMC playouts, heuristic auction rollouts, duplicate-
+score comparison, bounded time and sample budgets, and neural/search merging.
 
 PIMC/BGADLL caveat: upstream BEN contains wrappers for native BGADLL
 playout libraries, but the corresponding playout/fusion source and a separate

@@ -171,9 +171,9 @@ export const SPECIALIZED_DEALS = [
   },
   {
     id: "suit-combination",
-    title: "SuitC-Lite Trump Safety Play",
+    title: "SuitC Trump Safety Play",
     technique: "Single-Suit Combination Solver",
-    engineFeature: "Pure-JS SuitC-Lite belief-state DP",
+    engineFeature: "SuitC WebAssembly solver (JS fallback)",
     contractLabel: "6♠ by South",
     targetTricks: 12,
     ddTricks: 12,
@@ -195,7 +195,7 @@ export const SPECIALIZED_DEALS = [
       if (!declSide) return null;
       const spadesPlayed = trickHistory.filter((t) => t.cards.some((p) => cardSuit(p.card) === 3)).length;
       if (seat === SOUTH && s === 3 && r <= 9 && trick.length === 0 && spadesPlayed === 0) {
-        return `SuitC-Lite safety play: led low spade (${cardLabel(card)}) toward dummy's ♠K rather than cashing ♠A, keeping the double finesse open if East holds ♠QT86.`;
+        return `SuitC safety play: led low spade (${cardLabel(card)}) toward dummy's ♠K rather than cashing ♠A, keeping the double finesse open if East holds ♠QT86.`;
       }
       if (seat === SOUTH && s === 3 && (r === 9 || r === 11) && trick.length >= 2 && spadesPlayed >= 1) {
         return `Trump finesse (${cardLabel(card)}): after West showed out on the first round, trapping East's remaining ♠QT honors for zero trump losers.`;
@@ -295,14 +295,16 @@ export function buildPlayTechniqueExplanation({ decision, context, activeDeal })
     parts.push(`Pseudo-squeeze fallback: down 1 double-dummy, led ${cardLabel(card)} (${pressureText}${makeText}).`);
   }
 
-  if (tech?.suitCLite?.used && isDeclarerSide && trick.length === 0) {
-    const sc = tech.suitCLite;
+  const sc = tech?.suitC || tech?.suitCLite;
+  if (sc?.used && isDeclarerSide && trick.length === 0) {
     if (sc.runnerUpCard == null || (sc.selectedExp - sc.runnerUpExp) > 0.04 || (sc.selectedSafe - sc.runnerUpSafe) > 0.02) {
+      const label = sc.source === "suitc-wasm" ? "SuitC WASM" : "SuitC-Lite";
+      const safeLabel = sc.targetTricks ? `${pct(sc.selectedSafe)} for ${sc.targetTricks}+ tr` : `${pct(sc.selectedSafe)} safety`;
       const alt = sc.runnerUpCard != null
-        ? ` vs ${cardLabel(sc.runnerUpCard)} (${sc.runnerUpExp.toFixed(2)} tr / ${pct(sc.runnerUpSafe)} safe)`
+        ? ` vs ${cardLabel(sc.runnerUpCard)} (${sc.runnerUpExp.toFixed(2)} tr / ${pct(sc.runnerUpSafe)})`
         : "";
       parts.push(
-        `SuitC-Lite (${SUIT_SYMBOLS[sc.suit]}): ${cardLabel(card)} averages ${sc.selectedExp.toFixed(2)} tricks / ${pct(sc.selectedSafe)} safety${alt}.`,
+        `${label} (${SUIT_SYMBOLS[sc.suit]}): ${cardLabel(card)} averages ${sc.selectedExp.toFixed(2)} tricks / ${safeLabel}${alt}.`,
       );
     }
   }

@@ -318,10 +318,11 @@
               <span><span class="eyebrow">Private research</span><strong>Hybrid engine</strong></span>
               <span class="live-badge" id="hybrid-status">Loading</span>
             </summary>
-            <p class="research-note">Compare BEN-only decisions with sampled-deal DDS, PIMC rollouts, and bounded auction/card search. Slow solver calls time out to PIMC; everything runs locally.</p>
+            <p class="research-note">Compare BEN-only decisions with sampled-deal DDS, SuitC single-suit combinations, PIMC rollouts, and bounded auction/card search. Slow solver calls time out cleanly; everything runs locally.</p>
             <div class="research-toggles">
               <label><input id="hybrid-enabled" type="checkbox" checked> Hybrid</label>
               <label><input id="hybrid-dds" type="checkbox" checked> DDS</label>
+              <label><input id="hybrid-suitc" type="checkbox" checked> SuitC</label>
               <label><input id="hybrid-pimc" type="checkbox" checked> PIMC</label>
               <label><input id="hybrid-search" type="checkbox" checked> Search</label>
             </div>
@@ -333,7 +334,7 @@
               <label><span>PIMC mix <output id="hybrid-pimc-weight-value">10%</output></span><input id="hybrid-pimc-weight" type="range" min="0" max="100" step="5" value="10"></label>
               <label><span>Playouts <output id="hybrid-playouts-value">1</output></span><input id="hybrid-playouts" type="range" min="1" max="4" step="1" value="1"></label>
             </div>
-            <p class="research-status" id="hybrid-detail">DDS worker warming…</p>
+            <p class="research-status" id="hybrid-detail">DDS &amp; SuitC workers warming…</p>
           </details>
 
           <section class="panel bot-log-panel">
@@ -355,7 +356,7 @@
 
       <footer class="page-footer">
         <span>Bridge Room · Practice scoring · Non-vulnerable</span>
-        <span>BEN neural · DDS WebAssembly · PIMC research search · <a href="./licenses/THIRD-PARTY-NOTICES.txt">Licenses &amp; source</a></span>
+        <span>BEN neural · DDS &amp; SuitC WebAssembly · PIMC research search · <a href="./licenses/THIRD-PARTY-NOTICES.txt">Licenses &amp; source</a></span>
       </footer>
     </div>
 

@@ -195,7 +195,11 @@ export class BridgeBot {
     else if (neuralReady) this.status = "neural";
     else if (this.exports) this.status = "ready";
     else this.status = "fallback";
-    this.onStatus?.(this.status, { hybrid: this.hybridStatus, dds: this.hybridDetail.dds });
+    this.onStatus?.(this.status, {
+      hybrid: this.hybridStatus,
+      dds: this.hybridDetail.dds,
+      suitc: this.hybridDetail.suitc,
+    });
   }
 
   emitDecision(decision) {
@@ -295,6 +299,7 @@ export class BridgeBot {
   hybridLabel() {
     const parts = ["BEN"];
     if (this.hybridOptions.dds && this.hybridDetail.dds) parts.push("DDS");
+    if (this.hybridOptions.suitc && this.hybridDetail.suitc) parts.push("SuitC");
     if (this.hybridOptions.pimc) parts.push("PIMC");
     if (this.hybridOptions.search) parts.push("search");
     return parts.join(" + ");

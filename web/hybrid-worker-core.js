@@ -2287,7 +2287,7 @@
     return { results: out, ddsSolves: solves };
   }
 
-  async function evaluatePlay(request, dds, deadline) {
+  async function evaluatePlay(request, dds, deadline, suitc = null) {
     const { context, options } = request;
     const started = performance.now();
     const random = mulberry32(request.seed ?? hashString(JSON.stringify(context)));
@@ -2539,10 +2539,11 @@
       }
     }
 
-    // 4B. Pure-JS SuitC-Lite Single-Suit Combination & Safety-Play Tiebreaker
+    // 4B. Single-Suit Combination & Safety-Play Tiebreaker (SuitC WASM with Pure-JS SuitC-Lite fallback)
     // Fires when declarer/dummy leads a fresh suit and >= 2 close contenders are in the SAME suit.
     const suitCBonus = new Map();
     const suitCDetails = new Map();
+    let suitcSolves = 0;
     if (
       actorDeclarerSide
       && (context.trick || []).length === 0
@@ -2562,6 +2563,9 @@
       const partnerHand = context.visibleHands?.[(context.seat + 2) % 4] || [];
       const lhoSeat = (context.seat + 1) % 4;
       const rhoSeat = (context.seat + 3) % 4;
+      const westVacant = context.handSizes?.[lhoSeat];
+      const eastVacant = context.handSizes?.[rhoSeat];
+      const canUseSuitCWasm = options.suitc !== false && suitc && typeof suitc.evaluateSuitLeads === "function";
       for (const [s, group] of closeBySuit.entries()) {
         if (group.length < 2) continue;
         const myRanks = myHand.filter((c) => cardSuit(c) === s).map(cardRank).sort((a, b) => a - b);
@@ -2572,35 +2576,104 @@
           rhoRanks: sample.world[rhoSeat].filter((c) => cardSuit(c) === s).map(cardRank),
           weight: sample.weight ?? 1,
         }));
-        const missingCount = (beliefSplits[0]?.lhoRanks.length ?? 0) + (beliefSplits[0]?.rhoRanks.length ?? 0);
+        const missingRanks = [
+          ...(beliefSplits[0]?.lhoRanks || []),
+          ...(beliefSplits[0]?.rhoRanks || []),
+        ].sort((a, b) => a - b);
+        const missingCount = missingRanks.length;
         if (missingCount < 2 || missingCount > 8) continue;
-        const suitEval = solveSingleSuitLite(myRanks, partnerRanks, beliefSplits);
-        if (suitEval.size >= 2) {
+
+        const maxPossible = Math.max(myRanks.length, partnerRanks.length);
+        // Classic safety play (maxPossible - 1) when contract has a surplus trick;
+        // full-trick target (maxPossible) on tight contracts or slams needing zero losers.
+        const neededTricks = bestTricks >= target + 0.45
+          ? Math.max(1, maxPossible - 1)
+          : maxPossible;
+
+        let suitEval = null;
+        let suitSource = "suitc-lite";
+        if (canUseSuitCWasm) {
+          const remainMs = deadline - performance.now();
+          const suitcBudgetMs = Math.round(clamp(
+            Math.min(Math.max(remainMs, Math.min(600, totalBudget * 0.75)), 1100),
+            180,
+            1100,
+          ));
+          if (remainMs > -180 && suitcBudgetMs >= 180) {
+            try {
+              const candidateRanks = group.map((item) => cardRank(item.card));
+              const wasmRes = await suitc.evaluateSuitLeads({
+                myRanks,
+                partnerRanks,
+                missingRanks,
+                candidateRanks,
+                westVacant,
+                eastVacant,
+                neededTricks,
+                budgetMs: suitcBudgetMs,
+              }, suitcBudgetMs + 250);
+              suitcSolves += wasmRes?.solves || 0;
+              const entries = wasmRes?.results ? Object.entries(wasmRes.results) : [];
+              if (entries.length >= candidateRanks.length && entries.length >= 2) {
+                suitEval = new Map(entries.map(([rankKey, val]) => [Number(rankKey), val]));
+                suitSource = "suitc-wasm";
+              }
+            } catch {
+              // SuitC WASM timed out or unavailable; seamlessly fall back to SuitC-Lite below.
+            }
+          }
+        }
+
+        if (!suitEval) {
+          suitEval = solveSingleSuitLite(myRanks, partnerRanks, beliefSplits);
+          suitSource = "suitc-lite";
+        }
+
+        if (suitEval && suitEval.size >= 2) {
           let bestSuitUtil = -Infinity;
           const mapped = group.map((item) => {
             const ev = suitEval.get(cardRank(item.card));
             if (!ev) return null;
             const util = ev.safetyProb * 0.55 + ev.expTricks * 0.45;
             if (util > bestSuitUtil) bestSuitUtil = util;
-            return { card: item.card, util, expTricks: ev.expTricks, safetyProb: ev.safetyProb };
+            return {
+              card: item.card,
+              util,
+              expTricks: ev.expTricks,
+              safetyProb: ev.safetyProb,
+              targetTricks: ev.targetTricks ?? neededTricks,
+            };
           }).filter(Boolean);
           mapped.sort((a, b) => b.util - a.util);
+          const scale = suitSource === "suitc-wasm" ? 0.34 : 0.22;
+          const cap = suitSource === "suitc-wasm" ? 0.11 : 0.08;
           for (const m of mapped) {
-            // Subtle tiebreaker penalty for strictly inferior single-suit leads (up to -0.08 on searchScore).
+            // Subtle tiebreaker penalty for strictly inferior single-suit leads.
             const gap = Math.max(0, bestSuitUtil - m.util);
-            suitCBonus.set(m.card, -clamp(gap * 0.22, 0, 0.08));
+            suitCBonus.set(m.card, -clamp(gap * scale, 0, cap));
           }
-          if (mapped.length >= 2 && mapped[0].util - mapped[mapped.length - 1].util > 0.015) {
-            const worst = mapped[mapped.length - 1];
-            suitCDetails.set(mapped[0].card, {
-              used: true,
-              suit: s,
-              selectedExp: mapped[0].expTricks,
-              selectedSafe: mapped[0].safetyProb,
-              runnerUpCard: worst.card,
-              runnerUpExp: worst.expTricks,
-              runnerUpSafe: worst.safetyProb,
-            });
+          const worst = mapped[mapped.length - 1];
+          if (
+            mapped.length >= 2
+            && (
+              (mapped[0].util - worst.util) > 0.01
+              || (mapped[0].safetyProb - worst.safetyProb) > 0.015
+            )
+          ) {
+            for (const top of mapped) {
+              if (bestSuitUtil - top.util > 1e-4) break;
+              suitCDetails.set(top.card, {
+                used: true,
+                source: suitSource,
+                suit: s,
+                targetTricks: top.targetTricks,
+                selectedExp: top.expTricks,
+                selectedSafe: top.safetyProb,
+                runnerUpCard: worst.card,
+                runnerUpExp: worst.expTricks,
+                runnerUpSafe: worst.safetyProb,
+              });
+            }
           }
         }
       }
@@ -2753,6 +2826,7 @@
             runnerUpGoal: twoPlyRunnerUp?.twoPlyGoal ?? null,
           }
         : null,
+      suitC: suitCDetails.get(chosen.card) || null,
       suitCLite: suitCDetails.get(chosen.card) || null,
       pseudoSqueeze: pseudoDetails.get(chosen.card) || null,
       exactEndgame: exactWorldCount > 0
@@ -2774,6 +2848,7 @@
         worlds: samples.length,
         exactWorlds: exactWorldCount,
         ddsSolves,
+        suitcSolves,
         pimcPlayouts,
         errors,
         durationMs: Math.max(1, Math.round(performance.now() - started)),
@@ -2923,7 +2998,7 @@
     };
   }
 
-  async function evaluateDecision(request, dds) {
+  async function evaluateDecision(request, dds, suitc = null) {
     const options = {
       samples: 20,
       candidateCount: request.phase === "bid" ? 3 : 6,
@@ -2931,6 +3006,7 @@
       pimcWeight: 0.1,
       playouts: 1,
       maxExactWorlds: 1024,
+      suitc: true,
       ...request.options,
     };
     if (!options.search || (!options.dds && !options.pimc)) {
@@ -2938,14 +3014,14 @@
       return {
         selected: request.phase === "bid" ? ranked[0].id : ranked[0].card,
         candidates: ranked,
-        stats: { worlds: 0, exactWorlds: 0, ddsSolves: 0, pimcPlayouts: 0, rollouts: 0, errors: 0, durationMs: 1 },
+        stats: { worlds: 0, exactWorlds: 0, ddsSolves: 0, suitcSolves: 0, pimcPlayouts: 0, rollouts: 0, errors: 0, durationMs: 1 },
       };
     }
     const now = performance.now();
     const deadline = now + clamp(Number(options.timeBudgetMs || 1200), 50, 10000);
     return request.phase === "bid"
-    ? await evaluateBid(request, dds, deadline)
-    : await evaluatePlay(request, dds, deadline);
+      ? await evaluateBid(request, dds, deadline)
+      : await evaluatePlay(request, dds, deadline, suitc);
   }
 
   const api = {

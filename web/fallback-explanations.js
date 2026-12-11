@@ -273,9 +273,52 @@ export function explainFallbackBid(action, auctionLog = [], seat = 0) {
     }
   }
 
-  // 4C. Direct overcall (our side has not bid yet, opponent has)
+  // 4C. Advancer response to partner's takeout double (our side doubled, has not bid a suit yet)
+  const partnerDoubled = calls.some((c) => c.seat === partnerSeat && c.type === "double");
+  if (ourBids.length === 0 && partnerDoubled && oppBids.length >= 1) {
+    if (!isNt) {
+      return makeResult({
+        means: `ADV_TKO_${level}${suitLetter}`,
+        description: `Response to partner's takeout double (${suitWord})`,
+        requires: level <= 2 ? `${suitLetter} >= 4` : `${suitLetter} >= 5`,
+      });
+    }
+    return makeResult({
+      means: `ADV_TKO_${level}NT`,
+      description: `Natural ${level}NT response to partner's double`,
+      requires: level === 1 ? "hcp >= 6" : "hcp >= 9",
+    });
+  }
+
+  // 4C2. Rebid of a suit after own takeout double (e.g. 1C - X - 1D - Pass - 1H - 1S)
+  const myDoubled = calls.some((c) => c.seat === seat && c.type === "double");
+  if (ourBids.length === 0 && myDoubled && oppBids.length >= 1) {
+    if (!isNt) {
+      return makeResult({
+        means: `DBL_BID_${level}${suitLetter}`,
+        description: `Competitive ${level}${suitLetter} after takeout double (${level === 1 ? "4+" : "5+"} ${suitWord})`,
+        requires: level === 1 ? `${suitLetter} >= 4` : `${suitLetter} >= 5`,
+      });
+    }
+    return makeResult({
+      means: `DBL_BID_${level}NT`,
+      description: `Natural ${level}NT after double (strong balanced)`,
+      requires: "hcp >= 15",
+    });
+  }
+
+  // 4D. Direct overcall (our side has not bid or doubled yet, opponent has)
   if (ourBids.length === 0 && oppBids.length >= 1) {
     const oppOpened = oppBids[0];
+    // Over opponent's 1NT opening, 2C in Hybrid/BEN is typically conventional (Cappelletti/Landy)
+    if (oppBids.length === 1 && oppOpened.level === 1 && oppOpened.denomination === 4 && level === 2 && denomination === 0) {
+      return makeResult({
+        means: "COMP_1NT_2C_CONV",
+        description: "Conventional 2C overcall over 1NT",
+        requires: "",
+        alert: true,
+      });
+    }
     if (!isNt && oppBids.some((b) => b.denomination === denomination)) {
       return makeResult({
         means: `CUE_BID_${level}${suitLetter}`,
@@ -342,9 +385,12 @@ export function explainFallbackBid(action, auctionLog = [], seat = 0) {
     });
   }
 
-  // 4F. Raise of partner's suit
-  if (!isNt && partnerBids.some((b) => b.denomination === denomination) && !myBids.some((b) => b.denomination === denomination)) {
-    const minSupp = (denomination === 2 || denomination === 3) ? 3 : 3;
+  // 4F. Raise / return to partner's suit (including repeated raises when partner introduced the suit first)
+  const firstPartnerSuitIdx = priorBids.findIndex((b) => b.seat === partnerSeat && b.denomination === denomination);
+  const firstMySuitIdx = priorBids.findIndex((b) => b.seat === seat && b.denomination === denomination);
+  const partnerIntroducedSuit = firstPartnerSuitIdx >= 0 && (firstMySuitIdx < 0 || firstPartnerSuitIdx < firstMySuitIdx);
+  if (!isNt && partnerIntroducedSuit) {
+    const minSupp = 3;
     const isGame = (denomination >= 2 && level === 4) || (denomination < 2 && level === 5);
     return makeResult({
       means: isGame ? `GAME_RAISE_${level}${suitLetter}` : `RAISE_${level}${suitLetter}`,
