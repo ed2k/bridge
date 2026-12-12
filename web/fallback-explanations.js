@@ -103,8 +103,18 @@ export function explainFallbackBid(action, auctionLog = [], seat = 0) {
           alert: false,
         });
       }
-      // Responsive / Competitive double
-      if (lastBid.level <= 3 && oppBids.length >= 2) {
+      // Lead-directing double: our side hasn't entered the auction and opponents bid a suit at the 3-level+
+      const partnerDoubled = calls.some((c) => c.seat === partnerSeat && c.type === "double");
+      if (ourBids.length === 0 && !partnerDoubled && lastBid.level >= 3 && lastBid.denomination < 4) {
+        return makeResult({
+          means: `LEAD_DIRECTING_X_${lastBid.level}${SUIT_LETTERS[lastBid.denomination]}`,
+          description: `Lead-directing double of ${lastBid.level}${SUIT_LETTERS[lastBid.denomination]}`,
+          requires: "",
+          alert: true,
+        });
+      }
+      // Responsive / Competitive double (only when our side is already in the auction)
+      if (lastBid.level <= 3 && oppBids.length >= 2 && (ourBids.length >= 1 || partnerDoubled)) {
         return makeResult({
           means: "COMPETITIVE_DOUBLE",
           description: "Competitive / responsive double (values)",
@@ -129,7 +139,13 @@ export function explainFallbackBid(action, auctionLog = [], seat = 0) {
 
   // 3. REDOUBLE
   if (action.type === "redouble") {
-    if (partnerBids.length === 1 && partnerBids[0].level === 1 && myBids.length === 0 && lastNonPass?.type === "double") {
+    if (
+      partnerBids.length === 1 &&
+      partnerBids[0].level === 1 &&
+      partnerBids[0].denomination !== 4 &&
+      myBids.length === 0 &&
+      lastNonPass?.type === "double"
+    ) {
       return makeResult({
         means: "STRENGTH_REDOUBLE",
         description: "Redouble (10+ HCP, interest in penalizing opponents)",
@@ -335,12 +351,22 @@ export function explainFallbackBid(action, auctionLog = [], seat = 0) {
       });
     }
     if (!isNt) {
-      const isJump = level > oppOpened.level + (denomination > oppOpened.denomination ? 0 : 1);
+      const refBid = lastBid || oppOpened;
+      const isJump = level > refBid.level + (denomination > refBid.denomination ? 0 : 1);
       if (isJump) {
         return makeResult({
           means: `WJO_${level}${suitLetter}`,
           description: `Preemptive jump overcall in ${suitWord}`,
           requires: `${suitLetter} >= 6`,
+        });
+      }
+      const myPassed = calls.some((c) => c.seat === seat && c.type === "pass");
+      const overStrongNt = oppOpened.level >= 2 && oppOpened.denomination === 4;
+      if (myPassed || overStrongNt) {
+        return makeResult({
+          means: `COMP_OVERCALL_${level}${suitLetter}`,
+          description: `Competitive / lead-directing ${level}${suitLetter} overcall (5+ ${suitWord})`,
+          requires: `${suitLetter} >= 5`,
         });
       }
       const minHcp = level === 1 ? 8 : 10;
@@ -401,12 +427,25 @@ export function explainFallbackBid(action, auctionLog = [], seat = 0) {
     });
   }
 
-  // 4G. Rebid of own suit
+  // 4G. Rebid / continuation of own suit (or accepting partner's raise in agreed suit)
   if (!isNt && myBids.some((b) => b.denomination === denomination)) {
+    const partnerRaisedSuit = partnerBids.some((b) => b.denomination === denomination);
+    const partnerDoubled = calls.some((c) => c.seat === partnerSeat && c.type === "double");
+    if (partnerRaisedSuit) {
+      const isGame = (denomination >= 2 && level === 4) || (denomination < 2 && level === 5);
+      return makeResult({
+        means: isGame ? `ACCEPT_GAME_${level}${suitLetter}` : `COMPETE_${level}${suitLetter}`,
+        description: isGame
+          ? `Accepting game invitation in agreed ${suitWord}`
+          : `Continuing in agreed ${suitWord}`,
+        requires: `${suitLetter} >= 4`,
+      });
+    }
+    const minLen = partnerDoubled ? 4 : 5;
     return makeResult({
       means: `REBID_${level}${suitLetter}`,
       description: `Natural ${suitWord} rebid`,
-      requires: `${suitLetter} >= 5`,
+      requires: `${suitLetter} >= ${minLen}`,
     });
   }
 

@@ -646,14 +646,22 @@ function inferBrillMeansAndAlert(nodeName, topRule, pathTokens) {
     if (call === "1D") return { means: "3+ Diamonds", alert: false };
     if (call === "1C") return { means: "3+ Clubs", alert: false };
   }
-  if (node.includes("1nt") || (nonPassHistory.length === 1 && nonPassHistory[0] === "1NT")) {
-    if (call === "2C" && (id.includes("stayman") || node === "root" || node.includes("1nt"))) {
+  const isCompOvercall1Nt = id.startsWith("comp_1nt") || id.startsWith("bal_1nt");
+  if (isCompOvercall1Nt) {
+    if (call === "X") return { means: "Penalty double of 1NT", alert: false };
+    if (/^[2-4][CDHS]$/.test(call)) {
+      return { means: `Natural ${call} overcall over 1NT`, alert: false };
+    }
+  } else if (!node.includes("bal_vs_1nt") && (node.includes("1nt") || (nonPassHistory.length === 1 && nonPassHistory[0] === "1NT"))) {
+    const isStaymanRule = id.includes("stay");
+    const isTransferRule = id.includes("jacoby") || id.includes("xfer") || id.includes("trans");
+    if (call === "2C" && isStaymanRule) {
       return { means: "Stayman (4+ major ask)", alert: true };
     }
-    if (call === "2D" && (id.includes("jacoby") || id.includes("xfer") || id.includes("trans") || node.includes("1nt"))) {
+    if (call === "2D" && isTransferRule) {
       return { means: "Jacoby, Transfer to Hearts (5+ Hearts)", alert: true };
     }
-    if (call === "2H" && (id.includes("jacoby") || id.includes("xfer") || id.includes("trans") || node.includes("1nt"))) {
+    if (call === "2H" && isTransferRule) {
       return { means: "Jacoby, Transfer to Spades (5+ Spades)", alert: true };
     }
   }
