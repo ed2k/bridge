@@ -674,6 +674,12 @@ function inferBrillMeansAndAlert(nodeName, topRule, pathTokens) {
   if (id.includes("splinter")) {
     return { means: "Splinter (shortness + 4+ trump support)", alert: true };
   }
+  if (id.includes("nmf") || id.includes("checkback")) {
+    return { means: "New Minor Forcing / Checkback (invitational+ major-fit ask)", alert: true };
+  }
+  if (id.includes("quant") && call === "4NT") {
+    return { means: "Quantitative 4NT slam invite", alert: false };
+  }
   if (id.includes("rkcb") || (call === "4NT" && id.includes("bw"))) {
     return { means: "RKCB 1430 keycard ask", alert: true };
   }

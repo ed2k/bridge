@@ -94,6 +94,24 @@ export function explainFallbackBid(action, auctionLog = [], seat = 0) {
           alert: true,
         });
       }
+      const partnerDoubled = calls.some((c) => c.seat === partnerSeat && c.type === "double");
+      const myPassed = calls.some((c) => c.seat === seat && c.type === "pass");
+      // Lead-directing / penalty double of opponent's 2-level+ suit after we already passed over their opening
+      if (
+        ourBids.length === 0
+        && !partnerDoubled
+        && myPassed
+        && oppBids.length >= 2
+        && lastBid.level >= 2
+        && lastBid.denomination < 4
+      ) {
+        return makeResult({
+          means: `LEAD_DIRECTING_X_${lastBid.level}${SUIT_LETTERS[lastBid.denomination]}`,
+          description: `Lead-directing / penalty double of ${lastBid.level}${SUIT_LETTERS[lastBid.denomination]}`,
+          requires: "",
+          alert: true,
+        });
+      }
       // Takeout double: our side hasn't bid yet over opponent's 1- or 2-level suit bid
       if (ourBids.length === 0 && lastBid.level <= 2 && lastBid.denomination < 4) {
         return makeResult({
@@ -103,9 +121,24 @@ export function explainFallbackBid(action, auctionLog = [], seat = 0) {
           alert: false,
         });
       }
-      // Lead-directing double: our side hasn't entered the auction and opponents bid a suit at the 3-level+
-      const partnerDoubled = calls.some((c) => c.seat === partnerSeat && c.type === "double");
-      if (ourBids.length === 0 && !partnerDoubled && lastBid.level >= 3 && lastBid.denomination < 4) {
+      // Takeout / optional double of an opponent's opening 3- or 4-level preempt (e.g. 4H - P - P - X)
+      if (
+        ourBids.length === 0 &&
+        !partnerDoubled &&
+        oppBids.length === 1 &&
+        lastBid.level >= 3 &&
+        lastBid.level <= 4 &&
+        lastBid.denomination < 4
+      ) {
+        return makeResult({
+          means: "TAKEOUT_DOUBLE",
+          description: `Takeout / optional double of ${lastBid.level}${SUIT_LETTERS[lastBid.denomination]}`,
+          requires: "hcp >= 11",
+          alert: false,
+        });
+      }
+      // Lead-directing double: our side hasn't entered the auction and opponents bid a suit at the 3-level+ in a constructive auction
+      if (ourBids.length === 0 && !partnerDoubled && oppBids.length >= 2 && lastBid.level >= 3 && lastBid.denomination < 4) {
         return makeResult({
           means: `LEAD_DIRECTING_X_${lastBid.level}${SUIT_LETTERS[lastBid.denomination]}`,
           description: `Lead-directing double of ${lastBid.level}${SUIT_LETTERS[lastBid.denomination]}`,
@@ -293,10 +326,14 @@ export function explainFallbackBid(action, auctionLog = [], seat = 0) {
   const partnerDoubled = calls.some((c) => c.seat === partnerSeat && c.type === "double");
   if (ourBids.length === 0 && partnerDoubled && oppBids.length >= 1) {
     if (!isNt) {
+      const cheapestLevel = lastBid
+        ? lastBid.level + (denomination > lastBid.denomination ? 0 : 1)
+        : level;
+      const isForcedCheapest = level <= cheapestLevel;
       return makeResult({
         means: `ADV_TKO_${level}${suitLetter}`,
         description: `Response to partner's takeout double (${suitWord})`,
-        requires: level <= 2 ? `${suitLetter} >= 4` : `${suitLetter} >= 5`,
+        requires: level <= 2 || isForcedCheapest ? `${suitLetter} >= 4` : `${suitLetter} >= 5`,
       });
     }
     return makeResult({
@@ -363,10 +400,12 @@ export function explainFallbackBid(action, auctionLog = [], seat = 0) {
       const myPassed = calls.some((c) => c.seat === seat && c.type === "pass");
       const overStrongNt = oppOpened.level >= 2 && oppOpened.denomination === 4;
       if (myPassed || overStrongNt) {
+        const isLateLeadDir = myPassed && oppBids.length >= 3 && level >= 3;
+        const minLen = isLateLeadDir ? 4 : 5;
         return makeResult({
           means: `COMP_OVERCALL_${level}${suitLetter}`,
-          description: `Competitive / lead-directing ${level}${suitLetter} overcall (5+ ${suitWord})`,
-          requires: `${suitLetter} >= 5`,
+          description: `Competitive / lead-directing ${level}${suitLetter} overcall (${minLen}+ ${suitWord})`,
+          requires: `${suitLetter} >= ${minLen}`,
         });
       }
       const minHcp = level === 1 ? 8 : 10;
@@ -416,13 +455,23 @@ export function explainFallbackBid(action, auctionLog = [], seat = 0) {
   const firstMySuitIdx = priorBids.findIndex((b) => b.seat === seat && b.denomination === denomination);
   const partnerIntroducedSuit = firstPartnerSuitIdx >= 0 && (firstMySuitIdx < 0 || firstPartnerSuitIdx < firstMySuitIdx);
   if (!isNt && partnerIntroducedSuit) {
-    const minSupp = 3;
+    const partnerSuitBidCount = partnerBids.filter((b) => b.denomination === denomination).length;
+    const partnerOpenedMajor = partnerBids.length > 0
+      && partnerBids[0].level === 1
+      && (partnerBids[0].denomination === 2 || partnerBids[0].denomination === 3)
+      && partnerBids[0].denomination === denomination;
+    const isDelayedPreference = partnerOpenedMajor
+      && myBids.length >= 1
+      && !myBids.some((b) => b.denomination === denomination);
+    const minSupp = (partnerSuitBidCount >= 2 || isDelayedPreference) ? 2 : 3;
     const isGame = (denomination >= 2 && level === 4) || (denomination < 2 && level === 5);
     return makeResult({
-      means: isGame ? `GAME_RAISE_${level}${suitLetter}` : `RAISE_${level}${suitLetter}`,
-      description: isGame
-        ? `Game raise in partner's ${suitWord}`
-        : `Support raise in partner's ${suitWord}`,
+      means: isDelayedPreference
+        ? (isGame ? `GAME_PREF_${level}${suitLetter}` : `PREF_${level}${suitLetter}`)
+        : (isGame ? `GAME_RAISE_${level}${suitLetter}` : `RAISE_${level}${suitLetter}`),
+      description: isDelayedPreference
+        ? (isGame ? `Game preference in partner's 5+ ${suitWord}` : `Preference to partner's 5+ ${suitWord}`)
+        : (isGame ? `Game raise in partner's ${suitWord}` : `Support raise in partner's ${suitWord}`),
       requires: `${suitLetter} >= ${minSupp}`,
     });
   }
