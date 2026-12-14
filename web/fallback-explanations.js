@@ -335,7 +335,8 @@ export function explainFallbackBid(action, auctionLog = [], seat = 0) {
       });
     }
     if (!isNt) {
-      const isJump = level > oppOpened.level + (denomination > oppOpened.denomination ? 0 : 1);
+      const highestPrior = priorBids[priorBids.length - 1] || oppOpened;
+      const isJump = level > highestPrior.level + (denomination > highestPrior.denomination ? 0 : 1);
       if (isJump) {
         return makeResult({
           means: `WJO_${level}${suitLetter}`,
@@ -343,7 +344,7 @@ export function explainFallbackBid(action, auctionLog = [], seat = 0) {
           requires: `${suitLetter} >= 6`,
         });
       }
-      const minHcp = level === 1 ? 8 : 10;
+      const minHcp = level === 1 ? 8 : (level >= 3 ? 11 : 10);
       return makeResult({
         means: `OVERCALL_${level}${suitLetter}`,
         description: `Natural ${level}${suitLetter} overcall (5+ ${suitWord})`,
