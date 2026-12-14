@@ -14,12 +14,14 @@ import {
   cardSuit,
   formatContract,
   handDescription,
+  isSideVulnerable,
   rankLabel,
 } from "./game.js";
 import { BridgeBot } from "./bot.js";
 import { DEFAULT_SEAT_API_URL, RemoteSeatBot, validateSeatApiBaseUrl } from "./seat-api.js";
 import { actionForBidId, bidIdForAction } from "./ben_features.js";
 import { auditAuctionExplanations } from "./explanation-audit.js";
+import { estimateSeatFromAuction } from "./bid-estimation.js";
 import {
   SPECIALIZED_DEALS,
   getSpecializedDeal,
@@ -179,9 +181,44 @@ function cardHTML(cardId, options = {}) {
   return `<div class="${classes}" role="img" aria-label="${label}">${content}</div>`;
 }
 
-function miniHandHTML(count) {
-  const backs = Array.from({ length: Math.min(count, 6) }, () => '<span class="mini-card" aria-hidden="true"></span>').join("");
-  return `<div class="hidden-hand"><div class="mini-hand">${backs}</div><span class="hidden-hand-count">${count} hidden</span></div>`;
+function miniHandHTML(count, estimation = null) {
+  if (!estimation || !estimation.hasEstimate) {
+    const backs = Array.from({ length: Math.min(count, 6) }, () => '<span class="mini-card" aria-hidden="true"></span>').join("");
+    return `<div class="hidden-hand"><div class="mini-hand">${backs}</div><span class="hidden-hand-count">${count} hidden</span></div>`;
+  }
+
+  const backs = Array.from({ length: Math.min(count, 4) }, () => '<span class="mini-card" aria-hidden="true"></span>').join("");
+  const primaryText = estimation.hcpLabel || estimation.bidTrail || `${count} hidden`;
+  const usedTrailAsPrimary = !estimation.hcpLabel && Boolean(estimation.bidTrail);
+  const secondaryText = estimation.shapeLabel
+    || (!usedTrailAsPrimary && estimation.bidTrail === "Passed" ? "Passed" : "");
+
+  const suitsHtml = estimation.hasSuitBounds
+    ? `<div class="bid-est-suits" aria-label="Estimated suit lengths">${estimation.suits.map((s) => {
+        const cls = `bid-est-suit ${s.isRed ? "is-red" : "is-black"}${s.constrained ? " is-known" : ""}`;
+        return `<span class="${cls}"><span class="bid-est-glyph" aria-hidden="true">${s.symbol}</span><span class="bid-est-len">${escapeHTML(s.text)}</span></span>`;
+      }).join("")}</div>`
+    : "";
+
+  let footText = "";
+  if (estimation.note) {
+    if (!usedTrailAsPrimary && estimation.bidTrail && estimation.bidTrail !== "Passed") {
+      footText = `${estimation.bidTrail} · ${estimation.note}`;
+    } else {
+      footText = estimation.note;
+    }
+  } else if (!usedTrailAsPrimary && estimation.bidTrail && estimation.bidTrail !== "Passed") {
+    footText = `Bid ${estimation.bidTrail}`;
+  } else if (!estimation.hasBounds && count > 0) {
+    footText = `${count} hidden`;
+  }
+
+  const titleAttr = estimation.tooltip ? ` title="${escapeHTML(estimation.tooltip)}"` : "";
+  const footHtml = footText
+    ? `<div class="bid-est-foot"${titleAttr}>${escapeHTML(footText)}</div>`
+    : "";
+
+  return `<div class="hidden-hand has-estimate"${titleAttr}><div class="bid-est-head"><div class="mini-hand is-compact" aria-hidden="true">${backs}</div><div class="bid-est-summary"><span class="bid-est-hcp">${escapeHTML(primaryText)}</span>${secondaryText ? `<span class="bid-est-sep" aria-hidden="true">·</span><span class="bid-est-shape">${escapeHTML(secondaryText)}</span>` : ""}</div></div>${suitsHtml}${footHtml}</div>`;
 }
 
 function isSeatVisible(seat) {
@@ -270,14 +307,23 @@ function renderSeat(seat, id) {
   const initialCards = game.initialHands?.[seat] || game.hands[seat] || [];
   const remainingCount = game.hands[seat].length;
 
+  const estimation = !visible ? estimateSeatFromAuction(seat, game.auctionLog) : null;
+
   if (metaEl) {
     if (visible && initialCards.length) {
       const hcp = bot.metrics(initialCards).hcp;
       metaEl.textContent = remainingCount < initialCards.length
         ? `${hcp} HCP · ${remainingCount} left`
         : `${hcp} HCP`;
+      metaEl.title = "";
+    } else if (estimation?.hcpLabel) {
+      metaEl.textContent = remainingCount < initialCards.length
+        ? `~${estimation.hcpLabel} · ${remainingCount} left`
+        : `~${estimation.hcpLabel}`;
+      metaEl.title = "Estimated from bidding";
     } else {
       metaEl.textContent = `${remainingCount} cards`;
+      metaEl.title = "";
     }
   }
 
@@ -296,12 +342,19 @@ function renderSeat(seat, id) {
   handEl.classList.toggle("is-hidden-hand", !visible);
   handEl.innerHTML = visible
     ? suitHandHTML(seat, { interactive, isTurn, legalSet })
-    : miniHandHTML(remainingCount);
+    : miniHandHTML(remainingCount, estimation);
+  const estAria = estimation?.hasEstimate
+    ? `, estimated ${[
+        estimation.hcpLabel,
+        estimation.shapeLabel,
+        ...estimation.suits.filter((s) => s.constrained).map((s) => `${s.symbol}${s.text}`),
+      ].filter(Boolean).join(" ") || estimation.bidTrail}`
+    : "";
   handEl.setAttribute(
     "aria-label",
     visible
       ? `${SEATS[seat]}'s hand, ${remainingCount} cards remaining`
-      : `${SEATS[seat]} has ${remainingCount} hidden cards`,
+      : `${SEATS[seat]} has ${remainingCount} hidden cards${estAria}`,
   );
 }
 
@@ -717,11 +770,243 @@ function renderBotLog() {
   log.scrollTop = log.scrollHeight;
 }
 
+function formatVulnerabilityLabel(vul) {
+  const norm = String(vul || "None").trim().toUpperCase();
+  if (norm === "NS" || norm === "N-S") return "N–S";
+  if (norm === "EW" || norm === "E-W") return "E–W";
+  if (norm === "BOTH" || norm === "ALL") return "Both";
+  return "None";
+}
+
 function renderSession() {
   $("#deal-value").textContent = game.preset ? game.preset.title : String(game.dealNumber).padStart(2, "0");
   $("#dealer-value").textContent = SEATS[game.dealer];
+  const vulEl = $("#vulnerability-value");
+  if (vulEl) vulEl.textContent = formatVulnerabilityLabel(game.vulnerability);
   $("#score-ns").textContent = signedScore(sessionScore.NS);
   $("#score-ew").textContent = signedScore(sessionScore.EW);
+}
+
+function renderTableCorners() {
+  const seatLetters = ["N", "E", "S", "W"];
+  const vul = game.vulnerability || "None";
+  const vulLabel = formatVulnerabilityLabel(vul);
+  const nsVul = isSideVulnerable(vul, NORTH);
+  const ewVul = isSideVulnerable(vul, EAST);
+
+  // 1. Top-Left (NW): Board, Dealer & Vulnerability Compass
+  const boardNumEl = $("#corner-board-num");
+  const boardBodyEl = $("#corner-board-body");
+  if (boardNumEl) {
+    boardNumEl.textContent = game.preset
+      ? game.preset.title
+      : `#${String(game.dealNumber).padStart(2, "0")}`;
+  }
+  if (boardBodyEl) {
+    const boardShort = String(game.dealNumber).padStart(2, "0");
+    const cellCls = (seat, isVul) => [
+      "vul-cell",
+      `vul-cell-${seatLetters[seat].toLowerCase()}`,
+      isVul ? "is-vul" : "is-nv",
+      game.dealer === seat ? "is-dealer" : "",
+    ].filter(Boolean).join(" ");
+    const scoringLabel = remoteBot.mode === "remote"
+      ? String(remoteBot.matchtype || "imp").toUpperCase()
+      : "Duplicate";
+
+    boardBodyEl.innerHTML = `
+      <div class="vul-compass" role="img" aria-label="Board ${game.dealNumber}, Dealer ${SEATS[game.dealer]}, Vulnerability ${vulLabel}">
+        <span class="${cellCls(NORTH, nsVul)}" title="North${game.dealer === NORTH ? " (Dealer)" : ""}${nsVul ? " · Vulnerable" : ""}">N</span>
+        <span class="${cellCls(WEST, ewVul)}" title="West${game.dealer === WEST ? " (Dealer)" : ""}${ewVul ? " · Vulnerable" : ""}">W</span>
+        <span class="vul-center">${escapeHTML(boardShort)}</span>
+        <span class="${cellCls(EAST, ewVul)}" title="East${game.dealer === EAST ? " (Dealer)" : ""}${ewVul ? " · Vulnerable" : ""}">E</span>
+        <span class="${cellCls(SOUTH, nsVul)}" title="South${game.dealer === SOUTH ? " (Dealer)" : ""}${nsVul ? " · Vulnerable" : ""}">S</span>
+      </div>
+      <dl class="vul-details">
+        <div><dt>Vul</dt><dd class="${nsVul || ewVul ? "is-vul-text" : ""}">${escapeHTML(vulLabel)}</dd></div>
+        <div><dt>Dealer</dt><dd>${escapeHTML(SEATS[game.dealer])}</dd></div>
+        <div><dt>Scoring</dt><dd>${escapeHTML(scoringLabel)}</dd></div>
+      </dl>
+    `;
+  }
+
+  // 2. Top-Right (NE): Live 4-Column Bid History
+  const auctionMetaEl = $("#corner-auction-meta");
+  const auctionEl = $("#corner-auction");
+  if (auctionMetaEl) {
+    if (game.contract) {
+      auctionMetaEl.textContent = `${formatContract(game.contract, game.doubled)} · ${seatLetters[game.declarer]}`;
+    } else if (game.phase === "passed") {
+      auctionMetaEl.textContent = "Passed";
+    } else if (game.highestBid) {
+      auctionMetaEl.textContent = formatContract(game.highestBid, game.doubled);
+    } else {
+      auctionMetaEl.textContent = "Open";
+    }
+  }
+  if (auctionEl) {
+    const headerHtml = seatLetters.map((letter, idx) => {
+      const cls = `ca-head${game.dealer === idx ? " is-dealer" : ""}`;
+      return `<span class="${cls}">${letter}</span>`;
+    }).join("");
+
+    const cells = [];
+    for (let i = 0; i < game.dealer; i += 1) {
+      cells.push('<span class="ca-cell is-empty" aria-hidden="true">·</span>');
+    }
+
+    const calls = game.auctionLog.filter((e) => e && ["bid", "pass", "double", "redouble"].includes(e.type));
+    for (const entry of calls) {
+      let text = entry.text || "";
+      let cls = "ca-cell";
+      if (entry.type === "pass") {
+        text = "Pass";
+        cls += " is-pass";
+      } else if (entry.type === "double") {
+        text = "X";
+        cls += " is-dbl";
+      } else if (entry.type === "redouble") {
+        text = "XX";
+        cls += " is-rdbl";
+      } else if (entry.type === "bid") {
+        if (entry.denomination === 1 || entry.denomination === 2) cls += " is-red";
+        else cls += " is-bid";
+        if (entry.alert) text += "*";
+      }
+      const tip = `${SEATS[entry.seat]}: ${entry.text}${entry.explanation ? ` — ${entry.explanation}` : ""}`;
+      cells.push(`<span class="${cls}" title="${escapeHTML(tip)}">${escapeHTML(text)}</span>`);
+    }
+
+    if (game.phase === "bidding" && game.currentPlayer !== null) {
+      cells.push(`<span class="ca-cell is-next" title="${escapeHTML(SEATS[game.currentPlayer])} to bid">…</span>`);
+    }
+
+    auctionEl.innerHTML = `
+      <div class="ca-header" aria-hidden="true">${headerHtml}</div>
+      <div class="ca-scroll"><div class="ca-grid">${cells.join("")}</div></div>
+    `;
+    const scrollEl = auctionEl.querySelector(".ca-scroll");
+    if (scrollEl) scrollEl.scrollTop = scrollEl.scrollHeight;
+  }
+
+  // 3. Bottom-Left (SW): Contract & Tricks (or Table Status during bidding)
+  const swLabelEl = $("#corner-sw-label");
+  const contractValEl = $("#corner-contract-val");
+  const tricksBodyEl = $("#corner-tricks-body");
+  if (swLabelEl && contractValEl && tricksBodyEl) {
+    if (game.contract && (game.phase === "playing" || game.phase === "complete")) {
+      const declarerSide = game.declarer % 2;
+      const declarerTricks = game.tricks[declarerSide];
+      const defTricks = game.tricks[1 - declarerSide];
+      const required = 6 + game.contract.level;
+      const playedTricks = game.tricks[0] + game.tricks[1];
+      const remainingTricks = Math.max(0, 13 - playedTricks);
+      const needed = required - declarerTricks;
+
+      let statusText = "";
+      let statusCls = "";
+      if (game.phase === "complete" && game.result) {
+        const sideLabel = game.result.awardedSide === 0 ? "N/S" : "E/W";
+        statusText = `${game.result.title} · ${sideLabel} +${game.result.awardedScore}`;
+        statusCls = game.result.made ? "is-good" : "is-warn";
+      } else if (needed <= 0) {
+        const over = declarerTricks - required;
+        statusText = over > 0 ? `Made (+${over} so far)` : "Contract made";
+        statusCls = "is-good";
+      } else if (needed > remainingTricks) {
+        statusText = `Down ${needed - remainingTricks} · ${defTricks} def`;
+        statusCls = "is-warn";
+      } else {
+        statusText = `Need ${needed} more · Target ${required}`;
+      }
+
+      swLabelEl.textContent = "Contract & tricks";
+      contractValEl.textContent = `${formatContract(game.contract, game.doubled)} · ${seatLetters[game.declarer]}`;
+      tricksBodyEl.innerHTML = `
+        <div class="ct-scores">
+          <div class="ct-side${declarerSide === 0 ? " is-declarer" : ""}">
+            <span>N/S${declarerSide === 0 ? " · Decl" : ""}</span>
+            <strong>${game.tricks[0]}</strong>
+          </div>
+          <div class="ct-side${declarerSide === 1 ? " is-declarer" : ""}">
+            <span>E/W${declarerSide === 1 ? " · Decl" : ""}</span>
+            <strong>${game.tricks[1]}</strong>
+          </div>
+        </div>
+        <div class="ct-status ${statusCls}">${escapeHTML(statusText)}</div>
+      `;
+    } else {
+      const systemName = bot.biddingSystem === "ben_hybrid" ? "BEN Hybrid" : "Brill JPS Diff";
+      const oppName = remoteBot.mode === "remote"
+        ? (remoteBot.capabilities?.engine || "Remote API")
+        : "Local bot";
+      swLabelEl.textContent = "Table info";
+      contractValEl.textContent = game.highestBid
+        ? formatContract(game.highestBid, game.doubled)
+        : game.phase === "passed"
+          ? "Passed out"
+          : "Opening";
+      const turnText = game.phase === "passed"
+        ? "All passed"
+        : game.currentPlayer !== null
+          ? `${SEATS[game.currentPlayer]} to bid`
+          : "—";
+      tricksBodyEl.innerHTML = `
+        <dl class="ct-kv">
+          <div><dt>Turn</dt><dd>${escapeHTML(turnText)}</dd></div>
+          <div><dt>System</dt><dd>${escapeHTML(systemName)}</dd></div>
+          <div><dt>E/W</dt><dd>${escapeHTML(oppName)}</dd></div>
+        </dl>
+      `;
+    }
+  }
+
+  // 4. Bottom-Right (SE): Last Trick & Session Score
+  const trickNumEl = $("#corner-trick-num");
+  const lastTrickEl = $("#corner-last-trick");
+  const sessionEl = $("#corner-session");
+  if (trickNumEl) {
+    if (game.trickHistory.length > 0) {
+      trickNumEl.textContent = `Trick ${game.trickHistory.length} / 13`;
+    } else if (game.phase === "playing") {
+      trickNumEl.textContent = "Trick 1 / 13";
+    } else {
+      trickNumEl.textContent = "Session";
+    }
+  }
+  if (lastTrickEl) {
+    if (game.lastTrick?.cards?.length) {
+      const cardsHtml = game.lastTrick.cards.map((play) => {
+        const suit = cardSuit(play.card);
+        const rank = rankLabel(cardRank(play.card));
+        const isRed = RED_SUITS.has(suit);
+        const isWinner = play.seat === game.lastTrick.winner;
+        const cls = [
+          "lt-play",
+          isRed ? "is-red" : "is-black",
+          isWinner ? "is-winner" : "",
+        ].filter(Boolean).join(" ");
+        return `<span class="${cls}" title="${escapeHTML(`${SEATS[play.seat]} played ${cardLabel(play.card)}${isWinner ? " (won trick)" : ""}`)}"><span class="lt-seat">${seatLetters[play.seat]}</span><span class="lt-card">${SUIT_SYMBOLS[suit]}${escapeHTML(rank)}</span></span>`;
+      }).join("");
+      lastTrickEl.innerHTML = `
+        <div class="lt-cards">${cardsHtml}</div>
+        <div class="lt-winner">Won by <strong>${escapeHTML(SEATS[game.lastTrick.winner])}</strong></div>
+      `;
+    } else if (game.phase === "playing") {
+      const leadSeat = game.leader !== null ? SEATS[game.leader] : "—";
+      lastTrickEl.innerHTML = `<div class="lt-empty">Opening lead: <strong>${escapeHTML(leadSeat)}</strong></div>`;
+    } else {
+      lastTrickEl.innerHTML = '<div class="lt-empty">No tricks played yet</div>';
+    }
+  }
+  if (sessionEl) {
+    sessionEl.innerHTML = `
+      <span class="cs-label">Session</span>
+      <span class="cs-pair">N/S <strong>${escapeHTML(signedScore(sessionScore.NS))}</strong></span>
+      <span class="cs-sep" aria-hidden="true">·</span>
+      <span class="cs-pair">E/W <strong>${escapeHTML(signedScore(sessionScore.EW))}</strong></span>
+    `;
+  }
 }
 
 function renderDealCoaching() {
@@ -1289,7 +1574,7 @@ async function runDealPostmortem() {
   try {
     const board = {
       hands: game.initialHands.map((hand) => [...hand]),
-      vulnerability: "None",
+      vulnerability: game.vulnerability || "None",
       contract: game.contract
         ? {
             level: game.contract.level,
@@ -1327,6 +1612,7 @@ function render() {
   renderSeat(EAST, "seat-east");
   renderSeat(WEST, "seat-west");
   renderCenter();
+  renderTableCorners();
   renderDealCoaching();
   renderHands();
   renderAutoPlay();
@@ -1389,6 +1675,7 @@ function maybeNotifyRemoteBoardOver() {
   remoteBot.notifyBoardOver({
     seat,
     dealer: game.dealer,
+    vulnerability: game.vulnerability,
     auctionLog: game.auctionLog,
     initialHands: game.initialHands,
     dummy: game.dummy,
@@ -1419,6 +1706,7 @@ async function drive(token) {
         cards: [...game.hands[seat]],
         seat,
         dealer: game.dealer,
+        vulnerability: game.vulnerability,
         dealNumber: game.dealNumber,
         auctionLog: game.auctionLog,
         legalBidIds: legalBidIds(),
@@ -1519,6 +1807,7 @@ async function drive(token) {
         legalCards: legal,
         seat,
         dealer: game.dealer,
+        vulnerability: game.vulnerability,
         dealNumber: game.dealNumber,
         auctionLog: game.auctionLog,
         contract: { ...game.contract },

@@ -47,6 +47,14 @@
           <div class="table-surface">
             <div class="table-grain" aria-hidden="true"></div>
 
+            <aside class="table-corner corner-nw" id="corner-nw" aria-label="Board and vulnerability">
+              <div class="corner-head">
+                <span class="corner-label">Board</span>
+                <strong class="corner-accent" id="corner-board-num">#01</strong>
+              </div>
+              <div class="corner-board-body" id="corner-board-body"></div>
+            </aside>
+
             <div class="seat seat-north" id="seat-north">
               <div class="seat-header">
                 <div class="seat-avatar">N</div>
@@ -58,6 +66,14 @@
               </div>
               <div class="suit-hand" id="north-hand" aria-label="North's hand"></div>
             </div>
+
+            <aside class="table-corner corner-ne" id="corner-ne" aria-label="Bid history">
+              <div class="corner-head">
+                <span class="corner-label">Bid history</span>
+                <span class="corner-meta-text" id="corner-auction-meta">Open</span>
+              </div>
+              <div class="corner-auction" id="corner-auction"></div>
+            </aside>
 
             <div class="seat seat-west" id="seat-west">
               <div class="seat-header">
@@ -93,6 +109,14 @@
               <div class="suit-hand" id="east-hand" aria-label="East's hand"></div>
             </div>
 
+            <aside class="table-corner corner-sw" id="corner-sw" aria-label="Contract and tricks">
+              <div class="corner-head">
+                <span class="corner-label" id="corner-sw-label">Tricks</span>
+                <strong class="corner-accent" id="corner-contract-val">Bidding</strong>
+              </div>
+              <div class="corner-tricks-body" id="corner-tricks-body"></div>
+            </aside>
+
             <div class="seat seat-south" id="seat-south">
               <div class="seat-header">
                 <div class="seat-avatar is-you">S</div>
@@ -104,6 +128,15 @@
               </div>
               <div class="suit-hand" id="south-hand" aria-label="South's hand"></div>
             </div>
+
+            <aside class="table-corner corner-se" id="corner-se" aria-label="Last trick and session score">
+              <div class="corner-head">
+                <span class="corner-label">Last trick</span>
+                <span class="corner-meta-text" id="corner-trick-num">—</span>
+              </div>
+              <div class="corner-last-trick" id="corner-last-trick"></div>
+              <div class="corner-session" id="corner-session"></div>
+            </aside>
           </div>
 
           <section class="technique-panel" id="deal-coaching" aria-label="Deal technique guide" hidden>
@@ -143,7 +176,7 @@
           <div class="session-strip" aria-label="Session information">
             <div><span>Deal</span><strong id="deal-value">01</strong></div>
             <div><span>Dealer</span><strong id="dealer-value">North</strong></div>
-            <div><span>Vulnerability</span><strong>None</strong></div>
+            <div><span>Vulnerability</span><strong id="vulnerability-value">None</strong></div>
             <div class="session-score"><span>Session N/S</span><strong id="score-ns">0</strong></div>
             <div class="session-score"><span>Session E/W</span><strong id="score-ew">0</strong></div>
           </div>

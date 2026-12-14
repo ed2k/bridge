@@ -578,9 +578,26 @@
         const isRebidOwn = denom < 4 && prevBids.some((b) => b.denomination === denom);
         const isPartnerRaise = denom < 4 && !isRebidOwn && partnerSuitBySide[side] === denom;
 
+        const applyBetterMinorOpeningInference = () => {
+          if (!isOpening || level !== 1 || denom > 1 || meaningScore?.isArtificial) return;
+          if (denom === 1) {
+            // Standard 5-card majors (SAYC/2-1/Brill): 3-3 minors opens 1C, never 1D;
+            // 1D with 3 diamonds occurs only with 4-4-3-2 (2 clubs). Longer clubs also opens 1C.
+            if (shape[1] === 3 && shape[0] >= 3) logL -= 2.8;
+            else if (shape[1] < shape[0]) logL -= 2.2;
+          } else if (denom === 0) {
+            if (shape[0] < shape[1]) logL -= 2.2;
+            else if (shape[0] === 4 && shape[1] === 4) logL -= 1.0;
+          }
+          if (balanced && hcp >= 15 && hcp <= 17) logL -= 1.8;
+          if (Math.max(shape[2], shape[3]) >= 5 && shape[denom] < 6) logL -= 1.6;
+        };
+
         if (meaningScore?.handled) {
           // Disclosed opponent constraints (requires / Decision-1) already scored this call accurately;
-          // avoid double-penalizing artificial bids (e.g., splinters, transfers, relays) as natural suits.
+          // avoid double-penalizing artificial bids (e.g., splinters, transfers, relays) as natural suits,
+          // while still applying standard better-minor tiebreakers for natural 1C/1D openings.
+          applyBetterMinorOpeningInference();
           if (!meaningScore.isArtificial && denom < 4 && !(isOpening && level === 2 && denom === 0)) {
             if (partnerSuitBySide[side] == null) partnerSuitBySide[side] = denom;
             if (!sideNaturalSuits[side].includes(denom)) sideNaturalSuits[side].push(denom);
@@ -611,10 +628,11 @@
             if (shape[denom] <= 3) logL -= 4.5;
             else if (shape[denom] === 4) logL -= 3.0;
           } else if (level === 1 && (denom === 0 || denom === 1)) {
-            // 1C / 1D opening: 11-21 HCP, 3+ minor
+            // 1C / 1D opening: 11-21 HCP, 3+ minor, better minor
             if (hcp < 11) logL -= (11 - hcp) * 0.6;
             else if (hcp > 21) logL -= (hcp - 21) * 0.45;
             if (shape[denom] < 3) logL -= 2.0;
+            applyBetterMinorOpeningInference();
           } else if (level === 2 && denom >= 1 && denom <= 3) {
             // Weak two: 5-11 HCP, 6+ suit
             if (hcp < 5) logL -= (5 - hcp) * 0.5;
@@ -3010,6 +3028,7 @@
     const isOpeningLead = (context.trickHistory?.length ?? 0) === 0 && (context.trick?.length ?? 0) === 0;
     const trumpSuitLead = context.contract?.denomination;
     let oppCuebidLeaderSuit = false;
+    let ntBrokenAqLead = false;
     if (isOpeningLead && trumpSuitLead != null && trumpSuitLead < 4 && validScored.length >= 2) {
       const myBidSuits = new Set();
       const oppBidSuits = new Set();
@@ -3070,6 +3089,42 @@
           }
         }
       }
+    } else if (isOpeningLead && trumpSuitLead === 4 && validScored.length >= 2) {
+      // Against NT, leading Q or J from a broken A-Q-(J)-x-x holding missing both K and T
+      // sacrifices the Q into declarer's K and promotes dummy's T/9 into a second stopper.
+      // Prefer 4th-best (or another DDS-competitive lead) when a low spot in the suit is competitive.
+      const leaderHand = context.visibleHands?.[context.seat] || [];
+      const suitRanks = [[], [], [], []];
+      for (const card of leaderHand) {
+        suitRanks[cardSuit(card)].push(cardRank(card));
+      }
+      for (let s = 0; s < 4; s += 1) {
+        const ranks = [...suitRanks[s]].sort((a, b) => b - a);
+        if (ranks.length < 4) continue;
+        const hasA = ranks.includes(14);
+        const hasK = ranks.includes(13);
+        const hasQ = ranks.includes(12);
+        const hasT = ranks.includes(10);
+        if (!(hasA && !hasK && hasQ && !hasT)) continue;
+        const fourthBest = ranks[3];
+        const hasExposedHonor = validScored.some((item) => cardSuit(item.card) === s && (cardRank(item.card) === 12 || cardRank(item.card) === 11));
+        const hasCompetitiveAlt = validScored.some(
+          (item) => !(cardSuit(item.card) === s && (cardRank(item.card) === 12 || cardRank(item.card) === 11))
+            && (bestTricks - item.actorTricks) <= 0.20
+            && (bestScore - item.actorScore) <= 75,
+        );
+        if (!hasExposedHonor || !hasCompetitiveAlt) continue;
+        ntBrokenAqLead = true;
+        for (const item of validScored) {
+          if (cardSuit(item.card) !== s) continue;
+          const r = cardRank(item.card);
+          if (r === 12 || r === 11) {
+            openingLeadBonus.set(item.card, ranks.length >= 5 ? -0.32 : -0.24);
+          } else if (r <= fourthBest && (bestTricks - item.actorTricks) <= 0.25 && (bestScore - item.actorScore) <= 80) {
+            openingLeadBonus.set(item.card, 0.08);
+          }
+        }
+      }
     }
 
     const evaluated = rawEvaluated.map((item) => {
@@ -3097,7 +3152,9 @@
     const exactAll = samples.length > 0 && samples.every((sample) => sample.exact) && ddsSolves >= samples.length;
     const openingLeadCap = oppCuebidLeaderSuit
       ? Math.min(0.80, 0.56 + 0.016 * ddsSolves)
-      : Math.min(0.52, 0.30 + 0.011 * ddsSolves);
+      : ntBrokenAqLead
+        ? Math.min(0.76, 0.54 + 0.015 * ddsSolves)
+        : Math.min(0.52, 0.30 + 0.011 * ddsSolves);
     const playOptions = ddsSolves > 0
       ? {
           ...options,

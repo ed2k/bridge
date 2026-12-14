@@ -664,6 +664,9 @@ function inferBrillMeansAndAlert(nodeName, topRule, pathTokens) {
     if (call === "2H" && isTransferRule) {
       return { means: "Jacoby, Transfer to Spades (5+ Spades)", alert: true };
     }
+    if (call === "2S" && isTransferRule) {
+      return { means: "Minor-suit transfer (6+ Clubs or Diamonds)", alert: true };
+    }
   }
   if (id.includes("mich") || node.includes("mich")) {
     return { means: "Michaels Cuebid (5-5 two-suiter)", alert: true };

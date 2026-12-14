@@ -229,6 +229,8 @@ NODE root:
       RULE NT_QUANT_4NT: PRIORITY 64 IF hcp >= 16 -> 4NT
       RULE NT_3NT: PRIORITY 63 IF hcp >= 10 -> 3NT
       RULE NT_2NT: PRIORITY 62 IF hcp >= 8 -> 2NT
+      RULE NT_XFER_C: PRIORITY 60 IF hcp <= 7, club_len >= 6, is_unbalanced == True -> 2S
+      RULE NT_XFER_D: PRIORITY 59 IF hcp <= 7, diamond_len >= 6, is_unbalanced == True -> 2S
       RULE NT_PASS: PRIORITY 10 IF TRUE -> PASS
       ON PASS: GOTO bal_vs_1nt
 
@@ -242,6 +244,12 @@ NODE root:
           ON 2H:
             RULE DEF_NTST_2H_PASS: PRIORITY 20 IF TRUE -> PASS
             ON PASS:
+              RULE NT_ST_H_SPLINTER_D_V: PRIORITY 86 IF heart_len >= 4, diamond_len == 0, hcp >= 10, controls >= 4, losing_trick_count <= 6 -> 4D
+              RULE NT_ST_H_SPLINTER_D: PRIORITY 86 IF heart_len >= 4, diamond_len == 1, hcp >= 12, controls >= 4, losing_trick_count <= 6 -> 4D
+              RULE NT_ST_H_SPLINTER_C_V: PRIORITY 86 IF heart_len >= 4, club_len == 0, hcp >= 10, controls >= 4, losing_trick_count <= 6 -> 4C
+              RULE NT_ST_H_SPLINTER_C: PRIORITY 86 IF heart_len >= 4, club_len == 1, hcp >= 12, controls >= 4, losing_trick_count <= 6 -> 4C
+              RULE NT_ST_H_SPLINTER_S_V: PRIORITY 86 IF heart_len >= 4, spade_len == 0, hcp >= 10, controls >= 4, losing_trick_count <= 6 -> 3S
+              RULE NT_ST_H_SPLINTER_S: PRIORITY 86 IF heart_len >= 4, spade_len == 1, hcp >= 12, controls >= 4, losing_trick_count <= 6 -> 3S
               RULE NT_ST_H_RKCB: PRIORITY 85 IF heart_len >= 4, hcp >= 16 -> 4NT
               RULE NT_ST_H_4H: PRIORITY 84 IF heart_len >= 4, hcp >= 10 -> 4H
               RULE NT_ST_H_3H: PRIORITY 83 IF heart_len >= 4 -> 3H
@@ -250,6 +258,63 @@ NODE root:
               RULE NT_ST_H_3NT: PRIORITY 63 IF hcp >= 10 -> 3NT
               RULE NT_ST_H_2NT: PRIORITY 62 IF hcp >= 8 -> 2NT
               RULE NT_ST_H_PASS: PRIORITY 10 IF TRUE -> PASS
+              ON 4D:
+                ON PASS:
+                  RULE NT_STH_4D_RKCB_0: PRIORITY 86 IF diamond_hcp == 0, controls >= 4, rkcb_h_kc >= 2 -> 4NT
+                  RULE NT_STH_4D_RKCB_2: PRIORITY 85 IF diamond_hcp <= 2, controls >= 5, rkcb_h_kc >= 2 -> 4NT
+                  RULE NT_STH_4D_RKCB_A: PRIORITY 84 IF diamond_hcp == 4, d_top2_honors == 1, controls >= 6, rkcb_h_kc >= 2 -> 4NT
+                  RULE NT_STH_4D_4H: PRIORITY 10 IF TRUE -> 4H
+                  ON 4NT: GOTO rkcb_hearts
+                  ON 4H:
+                    ON PASS:
+                      RULE NT_STH_4D4H_PASS: PRIORITY 10 IF TRUE -> PASS
+                ON X:
+                  RULE NT_STH_4DX_RKCB_0: PRIORITY 86 IF diamond_hcp == 0, controls >= 4, rkcb_h_kc >= 2 -> 4NT
+                  RULE NT_STH_4DX_RKCB_2: PRIORITY 85 IF diamond_hcp <= 2, controls >= 5, rkcb_h_kc >= 2 -> 4NT
+                  RULE NT_STH_4DX_RKCB_A: PRIORITY 84 IF diamond_hcp == 4, d_top2_honors == 1, controls >= 6, rkcb_h_kc >= 2 -> 4NT
+                  RULE NT_STH_4DX_4H: PRIORITY 10 IF TRUE -> 4H
+                  ON 4NT: GOTO rkcb_hearts
+                  ON 4H:
+                    ON PASS:
+                      RULE NT_STH_4DX4H_PASS: PRIORITY 10 IF TRUE -> PASS
+              ON 4C:
+                ON PASS:
+                  RULE NT_STH_4C_RKCB_0: PRIORITY 86 IF club_hcp == 0, controls >= 4, rkcb_h_kc >= 2 -> 4NT
+                  RULE NT_STH_4C_RKCB_2: PRIORITY 85 IF club_hcp <= 2, controls >= 5, rkcb_h_kc >= 2 -> 4NT
+                  RULE NT_STH_4C_RKCB_A: PRIORITY 84 IF club_hcp == 4, c_top2_honors == 1, controls >= 6, rkcb_h_kc >= 2 -> 4NT
+                  RULE NT_STH_4C_4H: PRIORITY 10 IF TRUE -> 4H
+                  ON 4NT: GOTO rkcb_hearts
+                  ON 4H:
+                    ON PASS:
+                      RULE NT_STH_4C4H_PASS: PRIORITY 10 IF TRUE -> PASS
+                ON X:
+                  RULE NT_STH_4CX_RKCB_0: PRIORITY 86 IF club_hcp == 0, controls >= 4, rkcb_h_kc >= 2 -> 4NT
+                  RULE NT_STH_4CX_RKCB_2: PRIORITY 85 IF club_hcp <= 2, controls >= 5, rkcb_h_kc >= 2 -> 4NT
+                  RULE NT_STH_4CX_RKCB_A: PRIORITY 84 IF club_hcp == 4, c_top2_honors == 1, controls >= 6, rkcb_h_kc >= 2 -> 4NT
+                  RULE NT_STH_4CX_4H: PRIORITY 10 IF TRUE -> 4H
+                  ON 4NT: GOTO rkcb_hearts
+                  ON 4H:
+                    ON PASS:
+                      RULE NT_STH_4CX4H_PASS: PRIORITY 10 IF TRUE -> PASS
+              ON 3S:
+                ON PASS:
+                  RULE NT_STH_3S_RKCB_0: PRIORITY 86 IF spade_hcp == 0, controls >= 4, rkcb_h_kc >= 2 -> 4NT
+                  RULE NT_STH_3S_RKCB_2: PRIORITY 85 IF spade_hcp <= 2, controls >= 5, rkcb_h_kc >= 2 -> 4NT
+                  RULE NT_STH_3S_RKCB_A: PRIORITY 84 IF spade_hcp == 4, s_top2_honors == 1, controls >= 6, rkcb_h_kc >= 2 -> 4NT
+                  RULE NT_STH_3S_4H: PRIORITY 10 IF TRUE -> 4H
+                  ON 4NT: GOTO rkcb_hearts
+                  ON 4H:
+                    ON PASS:
+                      RULE NT_STH_3S4H_PASS: PRIORITY 10 IF TRUE -> PASS
+                ON X:
+                  RULE NT_STH_3SX_RKCB_0: PRIORITY 86 IF spade_hcp == 0, controls >= 4, rkcb_h_kc >= 2 -> 4NT
+                  RULE NT_STH_3SX_RKCB_2: PRIORITY 85 IF spade_hcp <= 2, controls >= 5, rkcb_h_kc >= 2 -> 4NT
+                  RULE NT_STH_3SX_RKCB_A: PRIORITY 84 IF spade_hcp == 4, s_top2_honors == 1, controls >= 6, rkcb_h_kc >= 2 -> 4NT
+                  RULE NT_STH_3SX_4H: PRIORITY 10 IF TRUE -> 4H
+                  ON 4NT: GOTO rkcb_hearts
+                  ON 4H:
+                    ON PASS:
+                      RULE NT_STH_3SX4H_PASS: PRIORITY 10 IF TRUE -> PASS
               ON 4NT:
                 ON PASS:
                   RULE NT_STH_4N_6N: PRIORITY 82 IF hcp >= 16 -> 6NT
@@ -274,6 +339,12 @@ NODE root:
           ON 2S:
             RULE DEF_NTST_2S_PASS: PRIORITY 20 IF TRUE -> PASS
             ON PASS:
+              RULE NT_ST_S_SPLINTER_D_V: PRIORITY 86 IF spade_len >= 4, diamond_len == 0, hcp >= 10, controls >= 4, losing_trick_count <= 6 -> 4D
+              RULE NT_ST_S_SPLINTER_D: PRIORITY 86 IF spade_len >= 4, diamond_len == 1, hcp >= 12, controls >= 4, losing_trick_count <= 6 -> 4D
+              RULE NT_ST_S_SPLINTER_C_V: PRIORITY 86 IF spade_len >= 4, club_len == 0, hcp >= 10, controls >= 4, losing_trick_count <= 6 -> 4C
+              RULE NT_ST_S_SPLINTER_C: PRIORITY 86 IF spade_len >= 4, club_len == 1, hcp >= 12, controls >= 4, losing_trick_count <= 6 -> 4C
+              RULE NT_ST_S_SPLINTER_H_V: PRIORITY 86 IF spade_len >= 4, heart_len == 0, hcp >= 10, controls >= 4, losing_trick_count <= 6 -> 4H
+              RULE NT_ST_S_SPLINTER_H: PRIORITY 86 IF spade_len >= 4, heart_len == 1, hcp >= 12, controls >= 4, losing_trick_count <= 6 -> 4H
               RULE NT_ST_S_RKCB: PRIORITY 85 IF spade_len >= 4, hcp >= 16 -> 4NT
               RULE NT_ST_S_4S: PRIORITY 84 IF spade_len >= 4, hcp >= 10 -> 4S
               RULE NT_ST_S_3S: PRIORITY 83 IF spade_len >= 4 -> 3S
@@ -282,6 +353,63 @@ NODE root:
               RULE NT_ST_S_3NT: PRIORITY 63 IF hcp >= 10 -> 3NT
               RULE NT_ST_S_2NT: PRIORITY 62 IF hcp >= 8 -> 2NT
               RULE NT_ST_S_PASS: PRIORITY 10 IF TRUE -> PASS
+              ON 4D:
+                ON PASS:
+                  RULE NT_STS_4D_RKCB_0: PRIORITY 86 IF diamond_hcp == 0, controls >= 4, rkcb_s_kc >= 2 -> 4NT
+                  RULE NT_STS_4D_RKCB_2: PRIORITY 85 IF diamond_hcp <= 2, controls >= 5, rkcb_s_kc >= 2 -> 4NT
+                  RULE NT_STS_4D_RKCB_A: PRIORITY 84 IF diamond_hcp == 4, d_top2_honors == 1, controls >= 6, rkcb_s_kc >= 2 -> 4NT
+                  RULE NT_STS_4D_4S: PRIORITY 10 IF TRUE -> 4S
+                  ON 4NT: GOTO rkcb_spades
+                  ON 4S:
+                    ON PASS:
+                      RULE NT_STS_4D4S_PASS: PRIORITY 10 IF TRUE -> PASS
+                ON X:
+                  RULE NT_STS_4DX_RKCB_0: PRIORITY 86 IF diamond_hcp == 0, controls >= 4, rkcb_s_kc >= 2 -> 4NT
+                  RULE NT_STS_4DX_RKCB_2: PRIORITY 85 IF diamond_hcp <= 2, controls >= 5, rkcb_s_kc >= 2 -> 4NT
+                  RULE NT_STS_4DX_RKCB_A: PRIORITY 84 IF diamond_hcp == 4, d_top2_honors == 1, controls >= 6, rkcb_s_kc >= 2 -> 4NT
+                  RULE NT_STS_4DX_4S: PRIORITY 10 IF TRUE -> 4S
+                  ON 4NT: GOTO rkcb_spades
+                  ON 4S:
+                    ON PASS:
+                      RULE NT_STS_4DX4S_PASS: PRIORITY 10 IF TRUE -> PASS
+              ON 4C:
+                ON PASS:
+                  RULE NT_STS_4C_RKCB_0: PRIORITY 86 IF club_hcp == 0, controls >= 4, rkcb_s_kc >= 2 -> 4NT
+                  RULE NT_STS_4C_RKCB_2: PRIORITY 85 IF club_hcp <= 2, controls >= 5, rkcb_s_kc >= 2 -> 4NT
+                  RULE NT_STS_4C_RKCB_A: PRIORITY 84 IF club_hcp == 4, c_top2_honors == 1, controls >= 6, rkcb_s_kc >= 2 -> 4NT
+                  RULE NT_STS_4C_4S: PRIORITY 10 IF TRUE -> 4S
+                  ON 4NT: GOTO rkcb_spades
+                  ON 4S:
+                    ON PASS:
+                      RULE NT_STS_4C4S_PASS: PRIORITY 10 IF TRUE -> PASS
+                ON X:
+                  RULE NT_STS_4CX_RKCB_0: PRIORITY 86 IF club_hcp == 0, controls >= 4, rkcb_s_kc >= 2 -> 4NT
+                  RULE NT_STS_4CX_RKCB_2: PRIORITY 85 IF club_hcp <= 2, controls >= 5, rkcb_s_kc >= 2 -> 4NT
+                  RULE NT_STS_4CX_RKCB_A: PRIORITY 84 IF club_hcp == 4, c_top2_honors == 1, controls >= 6, rkcb_s_kc >= 2 -> 4NT
+                  RULE NT_STS_4CX_4S: PRIORITY 10 IF TRUE -> 4S
+                  ON 4NT: GOTO rkcb_spades
+                  ON 4S:
+                    ON PASS:
+                      RULE NT_STS_4CX4S_PASS: PRIORITY 10 IF TRUE -> PASS
+              ON 4H:
+                ON PASS:
+                  RULE NT_STS_4H_RKCB_0: PRIORITY 86 IF heart_hcp == 0, controls >= 4, rkcb_s_kc >= 2 -> 4NT
+                  RULE NT_STS_4H_RKCB_2: PRIORITY 85 IF heart_hcp <= 2, controls >= 5, rkcb_s_kc >= 2 -> 4NT
+                  RULE NT_STS_4H_RKCB_A: PRIORITY 84 IF heart_hcp == 4, h_top2_honors == 1, controls >= 6, rkcb_s_kc >= 2 -> 4NT
+                  RULE NT_STS_4H_4S: PRIORITY 10 IF TRUE -> 4S
+                  ON 4NT: GOTO rkcb_spades
+                  ON 4S:
+                    ON PASS:
+                      RULE NT_STS_4H4S_PASS: PRIORITY 10 IF TRUE -> PASS
+                ON X:
+                  RULE NT_STS_4HX_RKCB_0: PRIORITY 86 IF heart_hcp == 0, controls >= 4, rkcb_s_kc >= 2 -> 4NT
+                  RULE NT_STS_4HX_RKCB_2: PRIORITY 85 IF heart_hcp <= 2, controls >= 5, rkcb_s_kc >= 2 -> 4NT
+                  RULE NT_STS_4HX_RKCB_A: PRIORITY 84 IF heart_hcp == 4, h_top2_honors == 1, controls >= 6, rkcb_s_kc >= 2 -> 4NT
+                  RULE NT_STS_4HX_4S: PRIORITY 10 IF TRUE -> 4S
+                  ON 4NT: GOTO rkcb_spades
+                  ON 4S:
+                    ON PASS:
+                      RULE NT_STS_4HX4S_PASS: PRIORITY 10 IF TRUE -> PASS
               ON 4NT:
                 ON PASS:
                   RULE NT_STS_4N_6N: PRIORITY 82 IF hcp >= 16 -> 6NT
@@ -470,10 +598,17 @@ NODE root:
         RULE DEF_NT2S_X: PRIORITY 76 IF spade_len >= 5, s_top3_honors >= 2, hcp >= 8 -> X
         RULE DEF_NT2S_PASS: PRIORITY 20 IF TRUE -> PASS
         ON PASS:
+          RULE NT_XFER_M_ACC: PRIORITY 10 IF TRUE -> 3C
           ON 2NT:
             RULE DEF_NT2S2N_PASS: PRIORITY 20 IF TRUE -> PASS
           ON 3C:
             RULE DEF_NT2S3C_PASS: PRIORITY 20 IF TRUE -> PASS
+            ON PASS:
+              RULE NT_XFER_M_3D: PRIORITY 80 IF diamond_len >= 6, d_is_best_minor == True -> 3D
+              RULE NT_XFER_M_PASS: PRIORITY 10 IF TRUE -> PASS
+              ON 3D:
+                ON PASS:
+                  RULE NT_XFER_M3D_PASS: PRIORITY 10 IF TRUE -> PASS
           ON 3D:
             RULE DEF_NT2S3D_PASS: PRIORITY 20 IF TRUE -> PASS
 
@@ -794,6 +929,7 @@ NODE root:
     RULE COMP_1S_3C_WJO: PRIORITY 44 IF club_len >= 6, hcp >= 6, hcp <= 10, spade_len <= 1, c_top3_honors >= 1 -> 3C
     RULE COMP_1S_PASS_FL: PRIORITY 21 IF hcp <= 11, longest_suit_len <= 4 -> PASS
     RULE COMP_1S_PASS_WK: PRIORITY 20 IF hcp <= 7, longest_suit_len <= 6 -> PASS
+    RULE COMP_1S_PASS_V7: PRIORITY 19 IF is_vulnerable == True, hcp <= 4, longest_suit_len <= 7 -> PASS
     RULE COMP_1S_PASS_5C: PRIORITY 19 IF hcp <= 10, longest_suit_len <= 5 -> PASS
     RULE COMP_1S_PASS_BAL: PRIORITY 18 IF hcp <= 14, is_balanced == True, longest_suit_len <= 5 -> PASS
     RULE COMP_1S_PASS_STACK: PRIORITY 17 IF spade_len >= 5, hcp <= 15, heart_len <= 4, diamond_len <= 4, club_len <= 4 -> PASS
@@ -1231,6 +1367,7 @@ NODE root:
           RULE S1_3S_4S_LTC: PRIORITY 80 IF losing_trick_count <= 6 -> 4S
           RULE S1_3S_4S_CTRL: PRIORITY 79 IF hcp >= 13, controls >= 4 -> 4S
           RULE S1_3S_4S_SHP: PRIORITY 79 IF hcp >= 12, has_singleton == True, total_points >= 14 -> 4S
+          RULE S1_3S_4S_CTRL_SH: PRIORITY 79 IF hcp >= 11, controls >= 4, has_singleton == True, losing_trick_count <= 7 -> 4S
           RULE S1_3S_PASS: PRIORITY 10 IF TRUE -> PASS
           ON 4S:
             ON PASS:
@@ -1677,6 +1814,7 @@ NODE root:
     RULE COMP_1H_3C_WJO: PRIORITY 44 IF club_len >= 6, hcp >= 6, hcp <= 10, heart_len <= 1, c_top3_honors >= 1 -> 3C
     RULE COMP_1H_PASS_FL: PRIORITY 21 IF hcp <= 11, longest_suit_len <= 4 -> PASS
     RULE COMP_1H_PASS_WK: PRIORITY 20 IF hcp <= 6, longest_suit_len <= 6 -> PASS
+    RULE COMP_1H_PASS_V7: PRIORITY 19 IF is_vulnerable == True, hcp <= 4, longest_suit_len <= 7 -> PASS
     RULE COMP_1H_PASS_5C: PRIORITY 19 IF hcp <= 10, longest_suit_len <= 5 -> PASS
     RULE COMP_1H_PASS_BAL: PRIORITY 18 IF hcp <= 14, is_balanced == True, longest_suit_len <= 5 -> PASS
     RULE COMP_1H_PASS_STACK: PRIORITY 17 IF heart_len >= 5, hcp <= 15, spade_len <= 4, diamond_len <= 4, club_len <= 4 -> PASS
@@ -2139,6 +2277,7 @@ NODE root:
           RULE H1_3H_4H_LTC: PRIORITY 80 IF losing_trick_count <= 6 -> 4H
           RULE H1_3H_4H_CTRL: PRIORITY 79 IF hcp >= 13, controls >= 4 -> 4H
           RULE H1_3H_4H_SHP: PRIORITY 79 IF hcp >= 12, has_singleton == True, total_points >= 14 -> 4H
+          RULE H1_3H_4H_CTRL_SH: PRIORITY 79 IF hcp >= 11, controls >= 4, has_singleton == True, losing_trick_count <= 7 -> 4H
           RULE H1_3H_PASS: PRIORITY 10 IF TRUE -> PASS
           ON 4H:
             ON PASS:
@@ -2576,6 +2715,7 @@ NODE root:
     RULE COMP_1D_2C_6: PRIORITY 69 IF club_len >= 6, hcp >= 10 -> 2C
     RULE COMP_1D_PASS_FL: PRIORITY 21 IF hcp <= 11, longest_suit_len <= 4 -> PASS
     RULE COMP_1D_PASS_WK: PRIORITY 20 IF hcp <= 6, longest_suit_len <= 6 -> PASS
+    RULE COMP_1D_PASS_V7: PRIORITY 19 IF is_vulnerable == True, hcp <= 4, longest_suit_len <= 7 -> PASS
     RULE COMP_1D_PASS_5C: PRIORITY 19 IF hcp <= 10, longest_suit_len <= 5 -> PASS
     RULE COMP_1D_PASS_BAL: PRIORITY 18 IF hcp <= 14, longest_suit_len <= 4 -> PASS
     RULE COMP_1D_PASS_STACK: PRIORITY 17 IF diamond_len >= 5, hcp <= 15, spade_len <= 4, heart_len <= 4, club_len <= 4 -> PASS
@@ -3519,6 +3659,7 @@ NODE root:
     RULE COMP_1C_1D_5H: PRIORITY 67 IF diamond_len >= 5, hcp >= 10 -> 1D
     RULE COMP_1C_PASS_FL: PRIORITY 21 IF hcp <= 11, longest_suit_len <= 4 -> PASS
     RULE COMP_1C_PASS_WK: PRIORITY 20 IF hcp <= 6, longest_suit_len <= 6 -> PASS
+    RULE COMP_1C_PASS_V7: PRIORITY 19 IF is_vulnerable == True, hcp <= 4, longest_suit_len <= 7 -> PASS
     RULE COMP_1C_PASS_5C: PRIORITY 19 IF hcp <= 10, longest_suit_len <= 5 -> PASS
     RULE COMP_1C_PASS_BAL: PRIORITY 18 IF hcp <= 14, longest_suit_len <= 4 -> PASS
     RULE COMP_1C_PASS_STACK: PRIORITY 17 IF club_len >= 5, hcp <= 15, spade_len <= 4, heart_len <= 4, diamond_len <= 4 -> PASS
@@ -5870,6 +6011,8 @@ NODE adv_over_1nt:
     RULE ADV_1NT_4NT: PRIORITY 64 IF hcp >= 16 -> 4NT
     RULE ADV_1NT_3NT: PRIORITY 63 IF hcp >= 10 -> 3NT
     RULE ADV_1NT_2NT: PRIORITY 62 IF hcp >= 8 -> 2NT
+    RULE ADV_1NT_XFER_C: PRIORITY 60 IF hcp <= 7, club_len >= 6, is_unbalanced == True -> 2S
+    RULE ADV_1NT_XFER_D: PRIORITY 59 IF hcp <= 7, diamond_len >= 6, is_unbalanced == True -> 2S
     RULE ADV_1NT_PASS: PRIORITY 10 IF TRUE -> PASS
     ON PASS:
       RULE OP_O1N_2S: PRIORITY 78 IF spade_len >= 6, losing_trick_count <= 6, is_vulnerable == False -> 2S
@@ -6057,6 +6200,16 @@ NODE adv_over_1nt:
                 RULE ADV_1NT_XS2N_3S: PRIORITY 82 IF spade_len >= 3 -> 3S
                 RULE ADV_1NT_XS2N_3NT: PRIORITY 80 IF hcp >= 16 -> 3NT
                 RULE ADV_1NT_XS2N_PASS: PRIORITY 10 IF TRUE -> PASS
+    ON 2S:
+      ON PASS:
+        RULE ADV_1NT_XFER_M_ACC: PRIORITY 10 IF TRUE -> 3C
+        ON 3C:
+          ON PASS:
+            RULE ADV_1NT_XFER_M_3D: PRIORITY 80 IF diamond_len >= 6, d_is_best_minor == True -> 3D
+            RULE ADV_1NT_XFER_M_PASS: PRIORITY 10 IF TRUE -> PASS
+            ON 3D:
+              ON PASS:
+                RULE ADV_1NT_XFER_M3D_P: PRIORITY 10 IF TRUE -> PASS
     ON 2NT:
       ON PASS:
         RULE ADV_1NT_INV_ACC: PRIORITY 80 IF hcp >= 16 -> 3NT
@@ -8147,6 +8300,32 @@ NODE op_1m_1s_2h:
         RULE OC_1M1S2HP2S_3HNV: PRIORITY 78 IF heart_len >= 6, is_vulnerable == False, losing_trick_count <= 5 -> 3H
         RULE OC_1M1S2HP2S_3HV: PRIORITY 76 IF heart_len >= 6, is_vulnerable == True, losing_trick_count <= 4, h_top2_honors >= 2 -> 3H
         RULE OC_1M1S2HP2S_PASS: PRIORITY 20 IF TRUE -> PASS
+      ON 3D:
+        RULE OC_1M1S2HP3D_3HNV: PRIORITY 80 IF heart_len >= 6, is_vulnerable == False, diamond_len <= 1, losing_trick_count <= 6 -> 3H
+        RULE OC_1M1S2HP3D_3H7: PRIORITY 79 IF heart_len >= 7, losing_trick_count <= 6 -> 3H
+        RULE OC_1M1S2HP3D_3HV: PRIORITY 78 IF heart_len >= 6, is_vulnerable == True, diamond_len <= 1, losing_trick_count <= 5, h_top2_honors >= 2 -> 3H
+        RULE OC_1M1S2HP3D_PASS: PRIORITY 20 IF TRUE -> PASS
+        ON 3H:
+          ON PASS:
+            RULE ADV_1M1S2HP3D3H_P: PRIORITY 20 IF TRUE -> PASS
+            ON PASS:
+              ON X:
+                RULE OC_1M1S2HP3D3HX_P: PRIORITY 20 IF TRUE -> PASS
+          ON 4D:
+            RULE ADV_1M1S2HP3D4D_P: PRIORITY 20 IF TRUE -> PASS
+      ON 3C:
+        RULE OC_1M1S2HP3C_3HNV: PRIORITY 80 IF heart_len >= 6, is_vulnerable == False, club_len <= 1, losing_trick_count <= 6 -> 3H
+        RULE OC_1M1S2HP3C_3H7: PRIORITY 79 IF heart_len >= 7, losing_trick_count <= 6 -> 3H
+        RULE OC_1M1S2HP3C_3HV: PRIORITY 78 IF heart_len >= 6, is_vulnerable == True, club_len <= 1, losing_trick_count <= 5, h_top2_honors >= 2 -> 3H
+        RULE OC_1M1S2HP3C_PASS: PRIORITY 20 IF TRUE -> PASS
+        ON 3H:
+          ON PASS:
+            RULE ADV_1M1S2HP3C3H_P: PRIORITY 20 IF TRUE -> PASS
+            ON PASS:
+              ON X:
+                RULE OC_1M1S2HP3C3HX_P: PRIORITY 20 IF TRUE -> PASS
+          ON 4C:
+            RULE ADV_1M1S2HP3C4C_P: PRIORITY 20 IF TRUE -> PASS
 
 NODE op_1m_1s_2d:
   RULE OP_1M1S2D_4S: PRIORITY 88 IF spade_len >= 4, total_points >= 19 -> 4S

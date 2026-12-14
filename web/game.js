@@ -101,6 +101,26 @@ function undertrickPenalty(count, doubled, vulnerable = false) {
   return doubled === 2 ? doubledPenalty * 2 : doubledPenalty;
 }
 
+const DUPLICATE_VUL_CYCLE = [
+  "None", "NS", "EW", "Both",
+  "NS", "EW", "Both", "None",
+  "EW", "Both", "None", "NS",
+  "Both", "None", "NS", "EW",
+];
+
+export function boardVulnerability(dealNumber = 1) {
+  const idx = ((Math.max(1, Math.floor(Number(dealNumber) || 1)) - 1) % 16 + 16) % 16;
+  return DUPLICATE_VUL_CYCLE[idx];
+}
+
+export function isSideVulnerable(vulnerability, side) {
+  if (!vulnerability) return false;
+  const normalized = String(vulnerability).trim().toUpperCase();
+  if (normalized === "BOTH" || normalized === "ALL") return true;
+  if (side === null || side === undefined) return false;
+  return side % 2 === 0 ? normalized === "NS" || normalized === "N-S" : normalized === "EW" || normalized === "E-W";
+}
+
 export function scoreContract(contract, doubled, declarerTricks, vulnerable = false) {
   const required = 6 + contract.level;
   const difference = declarerTricks - required;
@@ -160,6 +180,7 @@ export class BridgeGame {
   startDeal(dealNumber = this.dealNumber + 1) {
     this.dealNumber = dealNumber;
     this.dealer = (dealNumber - 1) % 4;
+    this.vulnerability = boardVulnerability(dealNumber);
     this.hands = [[], [], [], []];
     const deck = shuffleDeck(this.random);
     const firstSeat = (this.dealer + 1) % 4;
@@ -195,6 +216,7 @@ export class BridgeGame {
   startPresetDeal(preset, dealNumber = this.dealNumber + 1) {
     this.dealNumber = dealNumber;
     this.dealer = preset.dealer ?? SOUTH;
+    this.vulnerability = preset.vulnerability || "None";
     this.hands = preset.hands.map((hand) => sortHand([...hand]));
     this.initialHands = this.hands.map((hand) => [...hand]);
     this.preset = {
@@ -444,11 +466,13 @@ export class BridgeGame {
 
     if (this.hands.every((hand) => hand.length === 0)) {
       const declarerTricks = this.tricks[this.declarer % 2];
+      const declarerVul = isSideVulnerable(this.vulnerability, this.declarer);
       this.result = {
-        ...scoreContract(this.contract, this.doubled, declarerTricks),
+        ...scoreContract(this.contract, this.doubled, declarerTricks, declarerVul),
         declarer: this.declarer,
         contract: { ...this.contract },
         doubled: this.doubled,
+        vulnerable: declarerVul,
       };
       this.phase = "complete";
       this.currentPlayer = null;
