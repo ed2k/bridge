@@ -266,6 +266,10 @@ export function extractTdslFeatures(cards, auctionLog = [], { seat = SOUTH, vuln
     s_has_queen: s.hasQueen,
     d_has_queen: d.hasQueen,
     c_has_queen: c.hasQueen,
+    h_has_king: h.hasKing,
+    s_has_king: s.hasKing,
+    d_has_king: d.hasKing,
+    c_has_king: c.hasKing,
     king_count: (s.hasKing ? 1 : 0) + (h.hasKing ? 1 : 0) + (d.hasKing ? 1 : 0) + (c.hasKing ? 1 : 0),
     queen_count: (s.hasQueen ? 1 : 0) + (h.hasQueen ? 1 : 0) + (d.hasQueen ? 1 : 0) + (c.hasQueen ? 1 : 0),
     jack_count: (s.hasJack ? 1 : 0) + (h.hasJack ? 1 : 0) + (d.hasJack ? 1 : 0) + (c.hasJack ? 1 : 0),
@@ -682,6 +686,12 @@ function inferBrillMeansAndAlert(nodeName, topRule, pathTokens) {
   }
   if (id.includes("quant") && call === "4NT") {
     return { means: "Quantitative 4NT slam invite", alert: false };
+  }
+  if (id.includes("rkcb") && call === "5NT") {
+    return { means: "RKCB 5NT Grand Slam King Ask (all 5 keycards + trump Q)", alert: true };
+  }
+  if (id.includes("rkcb") && id.includes("5nt_")) {
+    return { means: "Specific King response to 5NT", alert: true };
   }
   if (id.includes("rkcb") || (call === "4NT" && id.includes("bw"))) {
     return { means: "RKCB 1430 keycard ask", alert: true };

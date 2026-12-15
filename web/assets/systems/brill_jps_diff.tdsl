@@ -2191,6 +2191,7 @@ NODE root:
       RULE H1_LIMIT_3H_TOT: PRIORITY 83 IF heart_len >= 4, total_points >= 10, total_points <= 12 -> 3H
       RULE H1_RAISE_2H_4C: PRIORITY 80 IF heart_len >= 4, total_points >= 6, total_points <= 9 -> 2H
       RULE H1_1S_5C: PRIORITY 78 IF spade_len >= 5, hcp >= 6 -> 1S
+      RULE H1_1S_4C_NOMINOR: PRIORITY 76 IF spade_len >= 4, hcp >= 6, diamond_len <= 4, club_len <= 4 -> 1S
       RULE H1_GF_2D_BEST: PRIORITY 74 IF auction_len <= 3, hcp >= 12, diamond_len >= 4, d_is_best_minor == True -> 2D
       RULE H1_GF_2C_BEST: PRIORITY 73 IF auction_len <= 3, hcp >= 12, club_len >= 4, c_is_best_minor == True -> 2C
       RULE H1_GF_2D: PRIORITY 72 IF auction_len <= 3, hcp >= 12, diamond_len >= 4 -> 2D
@@ -2605,6 +2606,17 @@ NODE root:
               RULE H1S_2D_3NT: PRIORITY 70 IF hcp >= 13 -> 3NT
               RULE H1S_2D_2NT: PRIORITY 68 IF hcp >= 10 -> 2NT
               ON 3H: GOTO op_accept_3h
+              ON 2NT:
+                ON PASS:
+                  RULE OP_1H1S2D_2N_3N: PRIORITY 84 IF hcp >= 14 -> 3NT
+                  RULE OP_1H1S2D_2N_3N_TP: PRIORITY 82 IF total_points >= 15 -> 3NT
+                  RULE OP_1H1S2D_2N_PASS: PRIORITY 10 IF TRUE -> PASS
+                  ON 3NT:
+                    ON PASS:
+                      RULE R_1H1S2D2N3N_PASS: PRIORITY 10 IF hcp <= 15 -> PASS
+              ON 3NT:
+                ON PASS:
+                  RULE OP_1H1S2D_3N_PASS: PRIORITY 10 IF hcp <= 17 -> PASS
           ON 2C:
             ON PASS:
               RULE H1S_2C_4H: PRIORITY 82 IF heart_len >= 3, hcp >= 13 -> 4H
@@ -2613,6 +2625,17 @@ NODE root:
               RULE H1S_2C_3NT: PRIORITY 70 IF hcp >= 13 -> 3NT
               RULE H1S_2C_2NT: PRIORITY 68 IF hcp >= 10 -> 2NT
               ON 3H: GOTO op_accept_3h
+              ON 2NT:
+                ON PASS:
+                  RULE OP_1H1S2C_2N_3N: PRIORITY 84 IF hcp >= 14 -> 3NT
+                  RULE OP_1H1S2C_2N_3N_TP: PRIORITY 82 IF total_points >= 15 -> 3NT
+                  RULE OP_1H1S2C_2N_PASS: PRIORITY 10 IF TRUE -> PASS
+                  ON 3NT:
+                    ON PASS:
+                      RULE R_1H1S2C2N3N_PASS: PRIORITY 10 IF hcp <= 15 -> PASS
+              ON 3NT:
+                ON PASS:
+                  RULE OP_1H1S2C_3N_PASS: PRIORITY 10 IF hcp <= 17 -> PASS
           ON 3D: GOTO r3_op_js_3d
           ON 3C: GOTO r3_op_js_3c
 
@@ -2635,6 +2658,16 @@ NODE root:
               ON 3NT:
                 ON PASS:
                   RULE H1_2D2N3N_PASS: PRIORITY 10 IF hcp <= 17 -> PASS
+          ON 3D:
+            ON PASS:
+              RULE H1_2D3D_4H: PRIORITY 82 IF heart_len >= 3 -> 4H
+              RULE H1_2D3D_3NT: PRIORITY 76 IF s_stopper >= 1, c_stopper >= 1, hcp <= 16 -> 3NT
+              RULE H1_2D3D_5D: PRIORITY 70 IF diamond_len >= 5, hcp <= 15 -> 5D
+              RULE H1_2D3D_4D: PRIORITY 65 IF diamond_len >= 5, hcp >= 16 -> 4D
+              RULE H1_2D3D_3NT_FB: PRIORITY 10 IF TRUE -> 3NT
+              ON 3NT:
+                ON PASS:
+                  RULE H1_2D3D3N_PASS: PRIORITY 10 IF hcp <= 17 -> PASS
 
       ON 2C:
         ON PASS:
@@ -5997,6 +6030,42 @@ NODE adv_over_1nt:
     RULE ADV_1N2C_X: PRIORITY 78 IF hcp >= 8, spade_len == 4 -> X
     RULE ADV_1N2C_XH: PRIORITY 77 IF hcp >= 8, heart_len == 4 -> X
     RULE ADV_1N2C_PASS: PRIORITY 10 IF TRUE -> PASS
+  ON 3S:
+    RULE ADV_1N3S_4H: PRIORITY 86 IF heart_len >= 5, hcp >= 10 -> 4H
+    RULE ADV_1N3S_3NT: PRIORITY 84 IF hcp >= 10, s_stopper >= 1, heart_len <= 4 -> 3NT
+    RULE ADV_1N3S_X: PRIORITY 78 IF hcp >= 9, heart_len == 4 -> X
+    RULE ADV_1N3S_PASS: PRIORITY 10 IF TRUE -> PASS
+    ON PASS:
+      ON PASS:
+        RULE OC_1N3S_PASS: PRIORITY 10 IF TRUE -> PASS
+  ON 3H:
+    RULE ADV_1N3H_4S: PRIORITY 86 IF spade_len >= 5, hcp >= 10 -> 4S
+    RULE ADV_1N3H_3NT: PRIORITY 84 IF hcp >= 10, h_stopper >= 1, spade_len <= 4 -> 3NT
+    RULE ADV_1N3H_X: PRIORITY 78 IF hcp >= 9, spade_len == 4 -> X
+    RULE ADV_1N3H_PASS: PRIORITY 10 IF TRUE -> PASS
+    ON PASS:
+      ON PASS:
+        RULE OC_1N3H_PASS: PRIORITY 10 IF TRUE -> PASS
+  ON 3D:
+    RULE ADV_1N3D_4S: PRIORITY 86 IF spade_len >= 5, s_is_best_major == True, hcp >= 10 -> 4S
+    RULE ADV_1N3D_4H: PRIORITY 85 IF heart_len >= 5, hcp >= 10 -> 4H
+    RULE ADV_1N3D_3NT: PRIORITY 83 IF hcp >= 10, d_stopper >= 1, spade_len <= 4, heart_len <= 4 -> 3NT
+    RULE ADV_1N3D_X_S: PRIORITY 78 IF hcp >= 9, spade_len == 4 -> X
+    RULE ADV_1N3D_X_H: PRIORITY 77 IF hcp >= 9, heart_len == 4 -> X
+    RULE ADV_1N3D_PASS: PRIORITY 10 IF TRUE -> PASS
+    ON PASS:
+      ON PASS:
+        RULE OC_1N3D_PASS: PRIORITY 10 IF TRUE -> PASS
+  ON 3C:
+    RULE ADV_1N3C_4S: PRIORITY 86 IF spade_len >= 5, s_is_best_major == True, hcp >= 10 -> 4S
+    RULE ADV_1N3C_4H: PRIORITY 85 IF heart_len >= 5, hcp >= 10 -> 4H
+    RULE ADV_1N3C_3NT: PRIORITY 83 IF hcp >= 10, c_stopper >= 1, spade_len <= 4, heart_len <= 4 -> 3NT
+    RULE ADV_1N3C_X_S: PRIORITY 78 IF hcp >= 9, spade_len == 4 -> X
+    RULE ADV_1N3C_X_H: PRIORITY 77 IF hcp >= 9, heart_len == 4 -> X
+    RULE ADV_1N3C_PASS: PRIORITY 10 IF TRUE -> PASS
+    ON PASS:
+      ON PASS:
+        RULE OC_1N3C_PASS: PRIORITY 10 IF TRUE -> PASS
   ON PASS:
     # Systems-on for ADVANCER after partner overcalls 1NT (15-17)
     RULE ADV_1NT_TEX_S: PRIORITY 90 IF spade_len >= 6, s_is_best_major == True, hcp >= 9 -> 4H
@@ -7214,8 +7283,18 @@ NODE resp_w2h_2s:
     ON PASS:
       ON PASS:
         RULE OC_2H2S3HP_4S: PRIORITY 82 IF spade_len >= 6, losing_trick_count <= 5 -> 4S
+        RULE OC_2H2S3HP_4C: PRIORITY 80 IF club_len >= 5, heart_len <= 1, hcp >= 14, losing_trick_count <= 5 -> 4C
+        RULE OC_2H2S3HP_4D: PRIORITY 79 IF diamond_len >= 5, heart_len <= 1, hcp >= 14, losing_trick_count <= 5 -> 4D
         RULE OC_2H2S3HP_3S: PRIORITY 78 IF spade_len >= 6, is_vulnerable == False, losing_trick_count <= 6 -> 3S
         RULE OC_2H2S3HP_PASS: PRIORITY 10 IF TRUE -> PASS
+        ON 4C:
+          ON PASS:
+            RULE ADV_2H2S3H4C_5C: PRIORITY 80 IF club_len >= 4, hcp >= 8 -> 5C
+            RULE ADV_2H2S3H4C_PASS: PRIORITY 10 IF TRUE -> PASS
+        ON 4D:
+          ON PASS:
+            RULE ADV_2H2S3H4D_5D: PRIORITY 80 IF diamond_len >= 4, hcp >= 8 -> 5D
+            RULE ADV_2H2S3H4D_PASS: PRIORITY 10 IF TRUE -> PASS
   ON PASS:
     RULE ADV_2H2SP_4S4: PRIORITY 86 IF spade_len >= 4, hcp >= 8 -> 4S
     RULE ADV_2H2SP_4S3: PRIORITY 85 IF spade_len >= 3, hcp >= 11 -> 4S
@@ -7887,35 +7966,74 @@ NODE rkcb_hearts:
     RULE RKCB_H_5C_5: PRIORITY 86 IF rkcb_h_kc == 5 -> 5C
     ON 5C:
       ON PASS:
+        RULE RKCB_H5C_5NT: PRIORITY 90 IF rkcb_h_kc >= 4, h_has_queen == True -> 5NT
         RULE RKCB_H5C_6H_3: PRIORITY 86 IF rkcb_h_kc >= 3 -> 6H
         RULE RKCB_H5C_6H_0: PRIORITY 85 IF rkcb_h_kc == 0 -> 6H
         RULE RKCB_H5C_5H: PRIORITY 10 IF TRUE -> 5H
+        ON 5NT: GOTO rkcb_h_king_ask
         ON 6H:
           ON PASS:
             RULE RKCB_H5C6H_PASS: PRIORITY 10 IF TRUE -> PASS
     ON 5D:
       ON PASS:
+        RULE RKCB_H5D_5NT: PRIORITY 90 IF rkcb_h_kc == 2, h_has_queen == True -> 5NT
         RULE RKCB_H5D_6H_2: PRIORITY 86 IF rkcb_h_kc == 2 -> 6H
         RULE RKCB_H5D_6H_1Q: PRIORITY 85 IF rkcb_h_kc == 1, h_has_queen == True -> 6H
         RULE RKCB_H5D_5H: PRIORITY 10 IF TRUE -> 5H
+        ON 5NT: GOTO rkcb_h_king_ask
         ON 6H:
           ON PASS:
             RULE RKCB_H5D6H_PASS: PRIORITY 10 IF TRUE -> PASS
     ON 5H:
       ON PASS:
+        RULE RKCB_H5H_5NT: PRIORITY 90 IF rkcb_h_kc >= 3, h_has_queen == True -> 5NT
         RULE RKCB_H5H_6H_3: PRIORITY 86 IF rkcb_h_kc >= 3 -> 6H
         RULE RKCB_H5H_6H_2Q: PRIORITY 85 IF rkcb_h_kc == 2, h_has_queen == True -> 6H
         RULE RKCB_H5H_6H_2L: PRIORITY 84 IF rkcb_h_kc == 2, heart_len >= 6 -> 6H
         RULE RKCB_H5H_PASS: PRIORITY 10 IF TRUE -> PASS
+        ON 5NT: GOTO rkcb_h_king_ask
         ON 6H:
           ON PASS:
             RULE RKCB_H5H6H_PASS: PRIORITY 10 IF TRUE -> PASS
     ON 5S:
       ON PASS:
+        RULE RKCB_H5S_5NT: PRIORITY 90 IF rkcb_h_kc >= 3 -> 5NT
         RULE RKCB_H5S_6H: PRIORITY 86 IF TRUE -> 6H
+        ON 5NT: GOTO rkcb_h_king_ask
         ON 6H:
           ON PASS:
             RULE RKCB_H5S6H_PASS: PRIORITY 10 IF TRUE -> PASS
+
+NODE rkcb_h_king_ask:
+  ON PASS:
+    RULE RKCB_H_5NT_6C: PRIORITY 88 IF c_has_king == True -> 6C
+    RULE RKCB_H_5NT_6D: PRIORITY 86 IF d_has_king == True -> 6D
+    RULE RKCB_H_5NT_6H: PRIORITY 10 IF TRUE -> 6H
+    ON 6C:
+      ON PASS:
+        RULE RKCB_H5N6C_7H: PRIORITY 86 IF controls >= 7, hcp >= 18 -> 7H
+        RULE RKCB_H5N6C_7H_LTC: PRIORITY 85 IF losing_trick_count <= 4, controls >= 6 -> 7H
+        RULE RKCB_H5N6C_6H: PRIORITY 10 IF TRUE -> 6H
+        ON 7H:
+          ON PASS:
+            RULE RKCB_H5N6C7H_PASS: PRIORITY 10 IF TRUE -> PASS
+        ON 6H:
+          ON PASS:
+            RULE RKCB_H5N6C6H_PASS: PRIORITY 10 IF TRUE -> PASS
+    ON 6D:
+      ON PASS:
+        RULE RKCB_H5N6D_7H: PRIORITY 86 IF controls >= 7, hcp >= 18 -> 7H
+        RULE RKCB_H5N6D_7H_LTC: PRIORITY 85 IF losing_trick_count <= 4, controls >= 6 -> 7H
+        RULE RKCB_H5N6D_6H: PRIORITY 10 IF TRUE -> 6H
+        ON 7H:
+          ON PASS:
+            RULE RKCB_H5N6D7H_PASS: PRIORITY 10 IF TRUE -> PASS
+        ON 6H:
+          ON PASS:
+            RULE RKCB_H5N6D6H_PASS: PRIORITY 10 IF TRUE -> PASS
+    ON 6H:
+      ON PASS:
+        RULE RKCB_H5N6H_PASS: PRIORITY 10 IF TRUE -> PASS
 
 NODE rkcb_spades:
   ON PASS:
@@ -7928,33 +8046,84 @@ NODE rkcb_spades:
     RULE RKCB_S_5C_5: PRIORITY 86 IF rkcb_s_kc == 5 -> 5C
     ON 5C:
       ON PASS:
+        RULE RKCB_S5C_5NT: PRIORITY 90 IF rkcb_s_kc >= 4, s_has_queen == True -> 5NT
         RULE RKCB_S5C_6S_3: PRIORITY 86 IF rkcb_s_kc >= 3 -> 6S
         RULE RKCB_S5C_6S_0: PRIORITY 85 IF rkcb_s_kc == 0 -> 6S
         RULE RKCB_S5C_5S: PRIORITY 10 IF TRUE -> 5S
+        ON 5NT: GOTO rkcb_s_king_ask
         ON 6S:
           ON PASS:
             RULE RKCB_S5C6S_PASS: PRIORITY 10 IF TRUE -> PASS
     ON 5D:
       ON PASS:
+        RULE RKCB_S5D_5NT: PRIORITY 90 IF rkcb_s_kc == 2, s_has_queen == True -> 5NT
         RULE RKCB_S5D_6S_2: PRIORITY 86 IF rkcb_s_kc == 2 -> 6S
         RULE RKCB_S5D_6S_1Q: PRIORITY 85 IF rkcb_s_kc == 1, s_has_queen == True -> 6S
         RULE RKCB_S5D_5S: PRIORITY 10 IF TRUE -> 5S
+        ON 5NT: GOTO rkcb_s_king_ask
         ON 6S:
           ON PASS:
             RULE RKCB_S5D6S_PASS: PRIORITY 10 IF TRUE -> PASS
     ON 5H:
       ON PASS:
+        RULE RKCB_S5H_5NT: PRIORITY 90 IF rkcb_s_kc >= 3, s_has_queen == True -> 5NT
         RULE RKCB_S5H_6S_3: PRIORITY 86 IF rkcb_s_kc >= 3 -> 6S
         RULE RKCB_S5H_6S_2Q: PRIORITY 85 IF rkcb_s_kc == 2, s_has_queen == True -> 6S
         RULE RKCB_S5H_6S_2L: PRIORITY 84 IF rkcb_s_kc == 2, spade_len >= 6 -> 6S
         RULE RKCB_S5H_5S: PRIORITY 10 IF TRUE -> 5S
+        ON 5NT: GOTO rkcb_s_king_ask
         ON 6S:
           ON PASS:
             RULE RKCB_S5H6S_PASS: PRIORITY 10 IF TRUE -> PASS
     ON 5S:
       ON PASS:
+        RULE RKCB_S5S_5NT: PRIORITY 90 IF rkcb_s_kc >= 3 -> 5NT
         RULE RKCB_S5S_6S_2: PRIORITY 86 IF rkcb_s_kc >= 2 -> 6S
         RULE RKCB_S5S_PASS: PRIORITY 10 IF TRUE -> PASS
+        ON 5NT: GOTO rkcb_s_king_ask
+
+NODE rkcb_s_king_ask:
+  ON PASS:
+    RULE RKCB_S_5NT_6C: PRIORITY 88 IF c_has_king == True -> 6C
+    RULE RKCB_S_5NT_6D: PRIORITY 86 IF d_has_king == True -> 6D
+    RULE RKCB_S_5NT_6H: PRIORITY 84 IF h_has_king == True -> 6H
+    RULE RKCB_S_5NT_6S: PRIORITY 10 IF TRUE -> 6S
+    ON 6C:
+      ON PASS:
+        RULE RKCB_S5N6C_7S: PRIORITY 86 IF controls >= 7, hcp >= 18 -> 7S
+        RULE RKCB_S5N6C_7S_LTC: PRIORITY 85 IF losing_trick_count <= 4, controls >= 6 -> 7S
+        RULE RKCB_S5N6C_6S: PRIORITY 10 IF TRUE -> 6S
+        ON 7S:
+          ON PASS:
+            RULE RKCB_S5N6C7S_PASS: PRIORITY 10 IF TRUE -> PASS
+        ON 6S:
+          ON PASS:
+            RULE RKCB_S5N6C6S_PASS: PRIORITY 10 IF TRUE -> PASS
+    ON 6D:
+      ON PASS:
+        RULE RKCB_S5N6D_7S: PRIORITY 86 IF controls >= 7, hcp >= 18 -> 7S
+        RULE RKCB_S5N6D_7S_LTC: PRIORITY 85 IF losing_trick_count <= 4, controls >= 6 -> 7S
+        RULE RKCB_S5N6D_6S: PRIORITY 10 IF TRUE -> 6S
+        ON 7S:
+          ON PASS:
+            RULE RKCB_S5N6D7S_PASS: PRIORITY 10 IF TRUE -> PASS
+        ON 6S:
+          ON PASS:
+            RULE RKCB_S5N6D6S_PASS: PRIORITY 10 IF TRUE -> PASS
+    ON 6H:
+      ON PASS:
+        RULE RKCB_S5N6H_7S: PRIORITY 86 IF controls >= 7, hcp >= 18 -> 7S
+        RULE RKCB_S5N6H_7S_LTC: PRIORITY 85 IF losing_trick_count <= 4, controls >= 6 -> 7S
+        RULE RKCB_S5N6H_6S: PRIORITY 10 IF TRUE -> 6S
+        ON 7S:
+          ON PASS:
+            RULE RKCB_S5N6H7S_PASS: PRIORITY 10 IF TRUE -> PASS
+        ON 6S:
+          ON PASS:
+            RULE RKCB_S5N6H6S_PASS: PRIORITY 10 IF TRUE -> PASS
+    ON 6S:
+      ON PASS:
+        RULE RKCB_S5N6S_PASS: PRIORITY 10 IF TRUE -> PASS
 
 NODE rkcb_diamonds:
   ON PASS:

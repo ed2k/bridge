@@ -307,7 +307,17 @@ function renderSeat(seat, id) {
   const initialCards = game.initialHands?.[seat] || game.hands[seat] || [];
   const remainingCount = game.hands[seat].length;
 
-  const estimation = !visible ? estimateSeatFromAuction(seat, game.auctionLog) : null;
+  let estimation = null;
+  if (!visible) {
+    const visibleHcpBySeat = [null, null, null, null];
+    for (let s = 0; s < 4; s += 1) {
+      if (isSeatVisible(s)) {
+        const cards = game.initialHands?.[s] || game.hands[s] || [];
+        if (cards.length) visibleHcpBySeat[s] = bot.metrics(cards).hcp;
+      }
+    }
+    estimation = estimateSeatFromAuction(seat, game.auctionLog, { visibleHcpBySeat });
+  }
 
   if (metaEl) {
     if (visible && initialCards.length) {

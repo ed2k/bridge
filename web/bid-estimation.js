@@ -22,6 +22,17 @@ const SUIT_WORD_MAP = {
   clubs: 0,
 };
 
+const GENERIC_PASS_NOTES = new Set([
+  "pass",
+  "pass_open",
+  "pass_response",
+  "fallback_pass",
+  "pass (no further action)",
+  "pass (below opening values)",
+  "pass (signoff / weak response)",
+  "no further action",
+]);
+
 function createEmptyBounds() {
   return {
     hcp: { min: null, max: null },
@@ -48,6 +59,18 @@ function boundsHasAny(b) {
   if (hasInterval(b.hcp)) return true;
   if (b.shape) return true;
   return b.suits.some((s) => hasInterval(s));
+}
+
+function boundsEqual(a, b) {
+  if (a.hcp.min !== b.hcp.min || a.hcp.max !== b.hcp.max || a.shape !== b.shape) {
+    return false;
+  }
+  for (let s = 0; s < 4; s += 1) {
+    if (a.suits[s].min !== b.suits[s].min || a.suits[s].max !== b.suits[s].max) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function applyIntervalOp(iv, op, rawValue, lo, hi, negated = false) {
@@ -109,7 +132,6 @@ function intersectShape(a, b, { preferBOnConflict = false } = {}) {
   if ((a === "balanced" && b === "semibalanced") || (a === "semibalanced" && b === "balanced")) {
     return "balanced";
   }
-  // Conflict between balanced/semibalanced and unbalanced
   return preferBOnConflict ? b : a;
 }
 
@@ -211,7 +233,6 @@ function extractBoundsFromProse(text) {
   const out = createEmptyBounds();
   const raw = String(text || "").trim();
   if (!raw) return out;
-  // Remove parenthetical raw formulas to avoid double-matching
   const cleaned = raw.replace(/::.*$/, "").trim();
   if (!cleaned) return out;
 
@@ -260,30 +281,278 @@ function extractBoundsFromProse(text) {
   return out;
 }
 
-function inferStandardFallbackBounds(entry, context) {
-  const out = createEmptyBounds();
-  if (!entry) return out;
+function isInvitationalBid(bidEntry) {
+  if (!bidEntry || bidEntry.type !== "bid") return false;
+  const exp = String(bidEntry.explanation || bidEntry.means || "");
+  return /\b(?:invit|limit|invite)\b/i.test(exp);
+}
 
-  if (entry.type === "pass") {
-    if (!context.openedBefore && !context.seatActedBefore) {
-      // Passed as opener (1st–4th seat)
-      out.hcp.max = 11;
-    } else if (
-      context.partnerOpenedOneLevel &&
-      !context.intervenedBefore &&
-      !context.seatActedBefore
-    ) {
-      // Passed partner's 1-level opening without interference
-      out.hcp.max = 5;
-    }
-    return out;
+/**
+ * Rich contextual bridge inference when a player bids Pass.
+ * Returns { bounds, reason } strictly from public auction history.
+ */
+function inferContextualPassBounds(context, currentAcc) {
+  const out = createEmptyBounds();
+  const {
+    openedBefore,
+    openerSeat,
+    openingBid,
+    partnerSeat,
+    seat,
+    seatBids,
+    seatDoubles,
+    partnerBids,
+    oppBids,
+    lastNonPass,
+    lastCall,
+    lastBid,
+    intervenedSincePartnerActed,
+    isBalancingSeat,
+  } = context;
+
+  const hasSeatActed = seatBids.length > 0 || seatDoubles;
+
+  // 1. Opening Pass (no contract bid yet)
+  if (!openedBefore && !hasSeatActed) {
+    out.hcp.max = 11;
+    return { bounds: out, reason: "Below opening values" };
   }
 
-  if (entry.type !== "bid") return out;
+  // 2. Pass directly after partner's takeout double
+  if (
+    lastNonPass?.type === "double" &&
+    lastNonPass.seat === partnerSeat &&
+    lastBid &&
+    lastBid.seat % 2 !== seat % 2 &&
+    lastBid.level <= 3
+  ) {
+    if (!intervenedSincePartnerActed && lastCall?.type === "pass" && lastBid.denomination <= 3) {
+      // Penalty conversion pass of partner's takeout double (e.g. 1H - X - P - Pass)
+      out.hcp.min = 10;
+      out.suits[lastBid.denomination].min = 4;
+      return { bounds: out, reason: `Penalty pass of ${lastBid.text}` };
+    }
+    if (intervenedSincePartnerActed) {
+      out.hcp.max = lastBid.level >= 2 ? 8 : 7;
+      return { bounds: out, reason: `Weak over ${lastNonPass.text || lastBid.text}` };
+    }
+  }
+
+  // 3. Uncontested responding pass to partner's opening bid
+  if (
+    openedBefore &&
+    openerSeat === partnerSeat &&
+    !hasSeatActed &&
+    partnerBids.length === 1 &&
+    !intervenedSincePartnerActed &&
+    lastNonPass?.seat === partnerSeat &&
+    openingBid
+  ) {
+    const { level, denomination, text } = openingBid;
+    if (level === 1 && denomination <= 3) {
+      out.hcp.max = 5;
+      return { bounds: out, reason: `Weak response to ${text}` };
+    }
+    if (level === 1 && denomination === 4) {
+      out.hcp.max = 7;
+      out.suits[2].max = 4; // No 5+ hearts (would Jacoby transfer)
+      out.suits[3].max = 4; // No 5+ spades (would Jacoby transfer)
+      return { bounds: out, reason: "Weak · no 5-card major" };
+    }
+    if (level === 2 && denomination === 4) {
+      out.hcp.max = 4;
+      out.suits[2].max = 4;
+      out.suits[3].max = 4;
+      return { bounds: out, reason: "Weak · no 5-card major" };
+    }
+    if (level === 2 && denomination >= 1 && denomination <= 3) {
+      out.hcp.max = 13;
+      return { bounds: out, reason: `Passed weak ${text}` };
+    }
+    if (level === 3 && denomination <= 3) {
+      out.hcp.max = 14;
+      return { bounds: out, reason: `Passed preempt ${text}` };
+    }
+  }
+
+  // 4. Responding pass to partner's opening AFTER opponent intervened
+  if (
+    openedBefore &&
+    openerSeat === partnerSeat &&
+    !hasSeatActed &&
+    partnerBids.length === 1 &&
+    intervenedSincePartnerActed &&
+    lastNonPass &&
+    lastNonPass.seat % 2 !== seat % 2
+  ) {
+    if (lastNonPass.type === "double") {
+      out.hcp.max = 9;
+      return { bounds: out, reason: "No redouble (0–9 HCP)" };
+    }
+    if (lastBid && lastBid.level === 1) {
+      out.hcp.max = 8;
+      return { bounds: out, reason: `No action over ${lastBid.text}` };
+    }
+    if (lastBid && lastBid.level >= 2) {
+      out.hcp.max = 9;
+      return { bounds: out, reason: `No action over ${lastBid.text}` };
+    }
+  }
+
+  // 5. Opener passing partner's response / raise / invite
+  if (
+    openerSeat === seat &&
+    seatBids.length === 1 &&
+    lastNonPass?.seat === partnerSeat &&
+    lastNonPass?.type === "bid" &&
+    !intervenedSincePartnerActed &&
+    openingBid
+  ) {
+    const resp = lastNonPass;
+    // 1NT - 2NT - Pass (declined invite -> minimum 15)
+    if (openingBid.level === 1 && openingBid.denomination === 4 && resp.level === 2 && resp.denomination === 4) {
+      out.hcp.max = 15;
+      return { bounds: out, reason: "Minimum 1NT (declined invite)" };
+    }
+    // 1x - 3x limit raise - Pass (declined invite -> minimum 12-14)
+    if (openingBid.level === 1 && openingBid.denomination <= 3 && resp.level === 3 && resp.denomination === openingBid.denomination) {
+      out.hcp.max = 14;
+      return { bounds: out, reason: "Minimum opener (declined invite)" };
+    }
+    // 1x - 2NT invite - Pass (declined invite -> minimum 12-14)
+    if (openingBid.level === 1 && openingBid.denomination <= 3 && resp.level === 2 && resp.denomination === 4) {
+      out.hcp.max = 14;
+      return { bounds: out, reason: "Minimum opener (declined invite)" };
+    }
+    // 1x - 2x simple raise - Pass (not enough to invite -> 12-15)
+    if (openingBid.level === 1 && openingBid.denomination <= 3 && resp.level === 2 && resp.denomination === openingBid.denomination) {
+      out.hcp.max = 15;
+      return { bounds: out, reason: "Minimum opener (passed raise)" };
+    }
+    // 1x - 1NT - Pass (minimum balanced/semi-balanced -> 12-14)
+    if (openingBid.level === 1 && openingBid.denomination <= 3 && resp.level === 1 && resp.denomination === 4) {
+      out.hcp.max = 14;
+      return { bounds: out, reason: "Minimum opener (passed 1NT)" };
+    }
+    // Generic explicit invitation from partner declined by opener
+    if (isInvitationalBid(resp) && resp.level <= 3) {
+      const cap = currentAcc?.hcp?.min !== null
+        ? Math.min(currentAcc.hcp.max ?? 40, currentAcc.hcp.min + 2)
+        : 14;
+      out.hcp.max = cap;
+      return { bounds: out, reason: "Minimum opener (declined invite)" };
+    }
+  }
+
+  // 6. Responder passing opener's non-forcing rebid or invite
+  if (
+    openerSeat === partnerSeat &&
+    seatBids.length === 1 &&
+    partnerBids.length === 2 &&
+    lastNonPass?.seat === partnerSeat &&
+    lastNonPass?.type === "bid" &&
+    !intervenedSincePartnerActed
+  ) {
+    const myFirst = seatBids[0];
+    const rebid = lastNonPass;
+    // Opener made a jump raise (e.g. 1C - 1S - 3S - Pass) or 2NT invite
+    if (
+      (myFirst.level === 1 && rebid.level === 3 && rebid.denomination === myFirst.denomination) ||
+      (myFirst.level === 1 && rebid.level === 2 && rebid.denomination === 4) ||
+      isInvitationalBid(rebid)
+    ) {
+      out.hcp.max = 8;
+      return { bounds: out, reason: "Minimum response (declined invite)" };
+    }
+    // Opener made a simple raise of responder's 1-level suit (e.g. 1D - 1S - 2S - Pass)
+    if (myFirst.level === 1 && rebid.level === 2 && rebid.denomination === myFirst.denomination) {
+      out.hcp.max = 9;
+      return { bounds: out, reason: "Minimum response (passed raise)" };
+    }
+    // Opener rebid 1NT (12-14) -> responder passed
+    if (rebid.level === 1 && rebid.denomination === 4) {
+      out.hcp.max = 10;
+      return { bounds: out, reason: "Minimum response (passed 1NT)" };
+    }
+    // Opener made a non-forcing 2-level suit rebid -> responder passed
+    if (rebid.level === 2 && rebid.denomination <= 3 && myFirst.level === 1) {
+      out.hcp.max = 10;
+      return { bounds: out, reason: `Signoff in ${rebid.text}` };
+    }
+  }
+
+  // 7. Any later-round decline of an explicit partner invitation
+  if (
+    hasSeatActed &&
+    lastNonPass?.seat === partnerSeat &&
+    lastNonPass?.type === "bid" &&
+    !intervenedSincePartnerActed &&
+    isInvitationalBid(lastNonPass) &&
+    lastNonPass.level <= 3
+  ) {
+    if (currentAcc?.hcp?.min !== null && currentAcc?.hcp?.max !== null && currentAcc.hcp.max - currentAcc.hcp.min >= 2) {
+      out.hcp.max = Math.floor((currentAcc.hcp.min + currentAcc.hcp.max) / 2);
+      return { bounds: out, reason: "Minimum (declined invite)" };
+    }
+    if (currentAcc?.hcp?.min !== null) {
+      out.hcp.max = Math.min(40, currentAcc.hcp.min + 2);
+      return { bounds: out, reason: "Minimum (declined invite)" };
+    }
+  }
+
+  // 8. Defender / Overcaller passes when they have never bid
+  if (openedBefore && !hasSeatActed) {
+    // Balancing seat pass out of opponents' low contract (e.g. 1S - P - P - Pass)
+    if (isBalancingSeat && lastBid && lastBid.seat % 2 !== seat % 2) {
+      if (lastBid.level === 1) {
+        out.hcp.max = 11;
+        return { bounds: out, reason: `Passed out ${lastBid.text}` };
+      }
+      if (lastBid.level === 2) {
+        out.hcp.max = 13;
+        return { bounds: out, reason: `Passed out ${lastBid.text}` };
+      }
+    }
+
+    // Direct seat pass over opponent's opening bid
+    if (openerSeat % 2 !== seat % 2 && oppBids.length === 1 && lastNonPass?.seat === openerSeat && openingBid) {
+      const { level, denomination, text } = openingBid;
+      if (level === 1 && denomination <= 3) {
+        out.hcp.max = 14;
+        return { bounds: out, reason: `No overcall over ${text}` };
+      }
+      if (level === 1 && denomination === 4) {
+        out.hcp.max = 14;
+        return { bounds: out, reason: "No action over 1NT" };
+      }
+      if (level === 2 && denomination >= 1 && denomination <= 3) {
+        out.hcp.max = 14;
+        return { bounds: out, reason: `No action over ${text}` };
+      }
+      if (level === 3 && denomination <= 3) {
+        out.hcp.max = 15;
+        return { bounds: out, reason: `No action over ${text}` };
+      }
+    }
+
+    // Quiet defender passing over opponents' continuing partscore auction
+    if (openerSeat % 2 !== seat % 2 && partnerBids.length === 0 && lastBid && lastBid.level <= 3) {
+      out.hcp.max = 13;
+      return { bounds: out, reason: "No competitive action" };
+    }
+  }
+
+  return { bounds: out, reason: "" };
+}
+
+function inferStandardNonPassFallbackBounds(entry, context) {
+  const out = createEmptyBounds();
+  if (!entry || entry.type !== "bid") return out;
 
   const { level, denomination } = entry;
+  const hasSeatActed = context.seatBids.length > 0 || context.seatDoubles;
+
   if (!context.openedBefore) {
-    // Opening bid
     if (level === 1 && denomination === 4) {
       out.hcp.min = 15;
       out.hcp.max = 17;
@@ -318,8 +587,7 @@ function inferStandardFallbackBounds(entry, context) {
     return out;
   }
 
-  if (!context.seatActedBefore && context.openedByOpponent && !context.partnerActedBefore) {
-    // Simple direct overcall
+  if (!hasSeatActed && context.openedByOpponent && context.partnerBids.length === 0) {
     if (level === 1 && denomination === 4) {
       out.hcp.min = 15;
       out.hcp.max = 18;
@@ -336,7 +604,7 @@ function inferStandardFallbackBounds(entry, context) {
   return out;
 }
 
-function extractEntryBounds(entry, context) {
+function extractExplicitEntryBounds(entry) {
   const reqInfo = extractRequiresFromEntry(entry);
   if (reqInfo?.text) {
     const ast = parseBrillRequires(reqInfo.text, { commaAsAnd: reqInfo.commaAsAnd });
@@ -361,22 +629,15 @@ function extractEntryBounds(entry, context) {
     }
   }
 
-  const stdBounds = inferStandardFallbackBounds(entry, context);
-  if (boundsHasAny(stdBounds)) {
-    return { bounds: stdBounds, source: "standard" };
-  }
-
   return { bounds: createEmptyBounds(), source: "none" };
 }
 
 function cleanExplanationForDisplay(entry) {
   const raw = String(entry?.explanation || entry?.means || "").trim();
   if (!raw) return "";
-  // Strip `:: (hcp >= ...)` formula suffix when human text precedes it
+  if (/^[A-Z0-9_]+$/.test(raw)) return "";
   let text = raw.replace(/\s*::\s*[\s\S]*$/, "").trim();
-  // Strip parenthesized formula fragments at the end, e.g. `(hcp >= 12, S >= 5)`
   text = text.replace(/\s*\([^)]*(?:hcp|>=|<=|balanced|semibalanced)[^)]*\)\s*$/i, "").trim();
-  // If the remaining text is purely a raw formula, omit it (already visualized in structured grid)
   if (!text || /^(?:\(?\s*(?:hcp|[shdc]|balanced|semibalanced|not|and|or)\b.*(?:>=|<=|>|<|==))/i.test(text)) {
     return "";
   }
@@ -412,20 +673,28 @@ function formatShapeLabel(shape) {
 
 /**
  * Estimates a hidden seat's HCP range, suit lengths, and shape strictly from
- * public auction calls in `auctionLog`. Never inspects hidden cards.
+ * public auction calls in `auctionLog` (and optionally public visible hands' HCP
+ * via `options.visibleHcpBySeat`). Never inspects hidden cards.
  */
-export function estimateSeatFromAuction(seat, auctionLog = []) {
+export function estimateSeatFromAuction(seat, auctionLog = [], options = {}) {
   let acc = createEmptyBounds();
-  let accStrength = 0; // 0=none, 1=standard, 2=explicit (requires/parsedMeaning/prose)
+  let accStrength = 0; // 0=none, 1=standard/contextual, 2=explicit (requires/parsedMeaning/prose)
   let openedBefore = false;
   let openerSeat = null;
-  let openingLevel = null;
+  let openingBid = null;
   let highestLevel = 0;
-  let seatActedBefore = false;
-  let partnerActedBefore = false;
-  let intervenedAfterPartnerOpen = false;
 
   const partnerSeat = (seat + 2) % 4;
+  const seatBids = [];
+  let seatDoubles = false;
+  const partnerBids = [];
+  const oppBids = [];
+  let lastNonPass = null;
+  let lastCall = null;
+  let lastBid = null;
+  let trailingPasses = 0;
+  let intervenedSincePartnerActed = false;
+
   const seatCalls = [];
   let latestInformative = null;
   let latestCall = null;
@@ -435,22 +704,81 @@ export function estimateSeatFromAuction(seat, auctionLog = []) {
 
     if (entry.seat === seat) {
       const context = {
+        seat,
+        partnerSeat,
         openedBefore,
-        seatActedBefore,
-        partnerActedBefore,
+        openerSeat,
+        openingBid,
         openedByOpponent: openedBefore && openerSeat !== seat && openerSeat !== partnerSeat,
-        partnerOpenedOneLevel: openedBefore && openerSeat === partnerSeat && openingLevel === 1,
-        intervenedBefore: intervenedAfterPartnerOpen,
         highestLevel,
+        seatBids: [...seatBids],
+        seatDoubles,
+        partnerBids: [...partnerBids],
+        oppBids: [...oppBids],
+        lastNonPass,
+        lastCall,
+        lastBid,
+        intervenedSincePartnerActed,
+        isBalancingSeat: Boolean(lastNonPass && lastNonPass.seat % 2 !== seat % 2 && trailingPasses >= 2),
       };
 
-      const { bounds, source } = extractEntryBounds(entry, context);
-      const stepStrength = source === "none" ? 0 : source === "standard" ? 1 : 2;
-      if (stepStrength > 0) {
-        acc = intersectBounds(acc, bounds, {
-          preferBOnConflict: stepStrength >= accStrength,
-        });
-        accStrength = Math.max(accStrength, stepStrength);
+      const prevAcc = acc;
+      let passReason = "";
+
+      if (entry.type === "pass") {
+        // Combine explicit pass metadata (if any) with rich contextual bridge pass inference
+        const explicit = extractExplicitEntryBounds(entry);
+        const contextual = inferContextualPassBounds(context, acc);
+        passReason = contextual.reason;
+
+        const isGenericFallbackPass =
+          entry.means === "PASS_OPEN" ||
+          entry.means === "PASS_RESPONSE" ||
+          entry.means === "PASS";
+
+        let combinedBounds = createEmptyBounds();
+        let stepStrength = 0;
+
+        if (explicit.source !== "none" && boundsHasAny(contextual.bounds)) {
+          // Explicit TDSL/Brill rule wins on conflicts; generic fallback pass lets tighter
+          // contextual inference refine loose audit caps (e.g., <=13 -> <=11, <=10 -> <=5).
+          combinedBounds = intersectBounds(contextual.bounds, explicit.bounds, {
+            preferBOnConflict: !isGenericFallbackPass,
+          });
+          stepStrength = isGenericFallbackPass ? 1 : 2;
+        } else if (explicit.source !== "none") {
+          combinedBounds = explicit.bounds;
+          stepStrength = isGenericFallbackPass ? 1 : 2;
+        } else if (boundsHasAny(contextual.bounds)) {
+          combinedBounds = contextual.bounds;
+          stepStrength = 1;
+        }
+
+        if (stepStrength > 0) {
+          acc = intersectBounds(acc, combinedBounds, {
+            preferBOnConflict: stepStrength >= accStrength,
+          });
+          accStrength = Math.max(accStrength, stepStrength);
+        }
+      } else {
+        const explicit = extractExplicitEntryBounds(entry);
+        let bounds = explicit.bounds;
+        let stepStrength = explicit.source === "none" ? 0 : 2;
+
+        if (stepStrength === 0) {
+          const stdBounds = inferStandardNonPassFallbackBounds(entry, context);
+          if (boundsHasAny(stdBounds)) {
+            bounds = stdBounds;
+            stepStrength = 1;
+          }
+        }
+
+        if (stepStrength > 0) {
+          acc = intersectBounds(acc, bounds, {
+            preferBOnConflict: stepStrength >= accStrength,
+          });
+          accStrength = Math.max(accStrength, stepStrength);
+        }
       }
 
       const callText = entry.type === "pass"
@@ -461,41 +789,77 @@ export function estimateSeatFromAuction(seat, auctionLog = []) {
             ? "XX"
             : `${entry.text || ""}${entry.alert ? "*" : ""}`;
 
-      const note = cleanExplanationForDisplay(entry);
+      const rawNote = cleanExplanationForDisplay(entry);
+      const isGenericNote = !rawNote || GENERIC_PASS_NOTES.has(rawNote.toLowerCase());
+      const note = entry.type === "pass" && passReason && isGenericNote
+        ? passReason
+        : rawNote || passReason;
+
+      const passNarrowed = entry.type === "pass" && !boundsEqual(prevAcc, acc);
+
       const record = {
         type: entry.type,
         callText,
         alert: Boolean(entry.alert),
         note,
-        rawExplanation: entry.explanation || entry.requires || "",
+        rawExplanation: entry.explanation || entry.requires || passReason || "",
+        narrowed: passNarrowed,
       };
       seatCalls.push(record);
       latestCall = record;
-      if (entry.type !== "pass") {
+      if (entry.type !== "pass" || (passNarrowed && passReason)) {
         latestInformative = record;
       }
 
-      if (entry.type !== "pass") {
-        seatActedBefore = true;
-      }
+      if (entry.type === "bid") seatBids.push(entry);
+      else if (entry.type === "double") seatDoubles = true;
     } else if (entry.seat === partnerSeat) {
-      if (entry.type !== "pass") partnerActedBefore = true;
+      if (entry.type === "bid") partnerBids.push(entry);
+      if (entry.type !== "pass") intervenedSincePartnerActed = false;
     } else {
-      // Opponent acted
-      if (openedBefore && openerSeat === partnerSeat && entry.type !== "pass") {
-        intervenedAfterPartnerOpen = true;
-      }
+      if (entry.type === "bid") oppBids.push(entry);
+      if (entry.type !== "pass") intervenedSincePartnerActed = true;
+    }
+
+    lastCall = entry;
+    if (entry.type === "pass") {
+      trailingPasses += 1;
+    } else {
+      trailingPasses = 0;
+      lastNonPass = entry;
     }
 
     if (entry.type === "bid") {
+      lastBid = entry;
       if (!openedBefore) {
         openedBefore = true;
         openerSeat = entry.seat;
-        openingLevel = entry.level ?? null;
+        openingBid = entry;
       }
       if (Number.isFinite(entry.level)) {
         highestLevel = Math.max(highestLevel, entry.level);
       }
+    }
+  }
+
+  // Public 40-HCP conservation cap using ONLY visible hands + other hidden seats' public bid minimums.
+  if (seatCalls.length > 0 && !options.skipTableCap && options.visibleHcpBySeat) {
+    let accountedMinHcp = 0;
+    for (let other = 0; other < 4; other += 1) {
+      if (other === seat) continue;
+      const visHcp = options.visibleHcpBySeat[other];
+      if (Number.isFinite(visHcp)) {
+        accountedMinHcp += visHcp;
+      } else {
+        const otherEst = estimateSeatFromAuction(other, auctionLog, { skipTableCap: true });
+        if (otherEst.hcp.min !== null) {
+          accountedMinHcp += otherEst.hcp.min;
+        }
+      }
+    }
+    const maxPossibleHcp = Math.max(0, 40 - accountedMinHcp);
+    if (maxPossibleHcp < 40 && (acc.hcp.min === null || maxPossibleHcp >= acc.hcp.min)) {
+      acc.hcp.max = acc.hcp.max === null ? maxPossibleHcp : Math.min(acc.hcp.max, maxPossibleHcp);
     }
   }
 
@@ -537,13 +901,18 @@ export function estimateSeatFromAuction(seat, auctionLog = []) {
   const hasBounds = Boolean(hcpLabel || shapeLabel || hasSuitBounds);
   const hasEstimate = seatCalls.length > 0;
 
-  // Compact bid sequence for non-pass calls (or "Passed" if only passes)
+  // Compact bid sequence: include non-pass bids, and append "Pass" when a final Pass narrowed the hand
   const nonPassCalls = seatCalls.filter((c) => c.type !== "pass").map((c) => c.callText);
-  const bidTrail = nonPassCalls.length
-    ? nonPassCalls.slice(-3).join(" → ")
-    : seatCalls.length > 0
-      ? "Passed"
-      : "";
+  let bidTrail = "";
+  if (nonPassCalls.length) {
+    const trail = nonPassCalls.slice(-3);
+    if (latestCall?.type === "pass" && latestCall.narrowed) {
+      trail.push("Pass");
+    }
+    bidTrail = trail.slice(-3).join(" → ");
+  } else if (seatCalls.length > 0) {
+    bidTrail = "Passed";
+  }
 
   const headline = latestInformative || latestCall;
   const note = headline?.note || "";
