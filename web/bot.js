@@ -162,7 +162,7 @@ export class BridgeBot {
     this.hybridOptions = normalizeHybridOptions();
     this.hybridStatus = "idle";
     this.hybridDetail = {};
-    this.biddingSystem = "brill_jps_diff"; // "brill_jps_diff" | "ben_hybrid"
+    this.biddingSystem = "brill_minus"; // "brill_minus" | "ben_hybrid"
     this.tdslStatus = "idle";
     this.tdslDetail = {};
     this.tdsl = new TdslBidder({
@@ -224,16 +224,16 @@ export class BridgeBot {
     }
 
     this.benReady = this.ben.init().catch(() => "error");
-    if (this.biddingSystem === "brill_jps_diff") this.tdsl.init().catch(() => {});
+    if (this.biddingSystem === "brill_minus") this.tdsl.init().catch(() => {});
     if (this.hybridOptions.enabled) this.hybrid.init().catch(() => {});
     this.refreshStatus();
     return this.status;
   }
 
   setBiddingSystem(system) {
-    const next = system === "ben_hybrid" ? "ben_hybrid" : "brill_jps_diff";
+    const next = system === "ben_hybrid" ? "ben_hybrid" : "brill_minus";
     this.biddingSystem = next;
-    if (next === "brill_jps_diff" && this.tdslStatus === "idle") {
+    if (next === "brill_minus" && this.tdslStatus === "idle") {
       this.tdsl.init().catch(() => {});
     }
     this.refreshStatus();
@@ -326,7 +326,7 @@ export class BridgeBot {
   async evaluateBid(context, { emit = true } = {}) {
     const started = performance.now();
     let tdslFallbackNote = "";
-    if (this.biddingSystem === "brill_jps_diff") {
+    if (this.biddingSystem === "brill_minus") {
       const tdslResult = await this.tdsl.evaluate(context);
       if (tdslResult?.matched) {
         const decision = {

@@ -9,7 +9,8 @@ import {
 } from "./game.js";
 import { bidIdForAction } from "./ben_features.js";
 
-export const DEFAULT_TDSL_URL = "./assets/systems/brill_jps_diff.tdsl";
+export const DEFAULT_TDSL_URL = "./assets/systems/brill_minus.tdsl";
+export const TDSL_CUSTOM_STORAGE_KEY = "bridgeRoom.tdslCustomSource.v1";
 export const FALLBACK_NODE_NAME = "__FALLBACK__";
 
 const CALL_DENOM_TO_TOKEN = ["C", "D", "H", "S", "NT"];
@@ -511,6 +512,95 @@ export function parseTreeDsl(text) {
   };
 }
 
+/**
+ * Indexes all NODE and nested ON <call>: sections with 0-based inclusive line ranges
+ * so users can browse, jump to the active auction node, and edit focused sections.
+ */
+export function indexTdslSections(text) {
+  const lines = String(text || "").split(/\r?\n/);
+  const sections = [];
+  const stack = []; // { indent, section }
+
+  const closeTop = (exclusiveEndLine) => {
+    const top = stack.pop();
+    if (!top) return;
+    let end = Math.max(top.section.startLine, exclusiveEndLine - 1);
+    while (end > top.section.startLine && !lines[end].trim()) {
+      end -= 1;
+    }
+    top.section.endLine = end;
+  };
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const rawLine = lines[i];
+    const stripped = rawLine.trim();
+    if (!stripped || stripped.startsWith("#")) continue;
+
+    const indent = rawLine.length - rawLine.replace(/^[ \t]+/, "").length;
+    while (stack.length && indent <= stack[stack.length - 1].indent) {
+      closeTop(i);
+    }
+
+    if (!stack.length) {
+      const nodeMatch = stripped.match(/^NODE\s+(\S+):$/);
+      if (nodeMatch) {
+        const name = nodeMatch[1];
+        const section = {
+          name,
+          displayPath: name,
+          depth: 0,
+          isNamed: true,
+          indent,
+          startLine: i,
+          endLine: i,
+          ruleCount: 0,
+        };
+        sections.push(section);
+        stack.push({ indent, section });
+      }
+      continue;
+    }
+
+    const parent = stack[stack.length - 1].section;
+    if (stripped.startsWith("RULE ")) {
+      for (const item of stack) {
+        item.section.ruleCount += 1;
+      }
+      continue;
+    }
+
+    const onMatch = stripped.match(/^ON\s+([^:]+):$/);
+    if (onMatch) {
+      const rawTok = onMatch[1].trim();
+      let callTok = rawTok.toUpperCase();
+      try {
+        if (rawTok !== "*") callTok = parseTdslCall(rawTok).token;
+      } catch {
+        // Keep raw token when indexing in-progress edits
+      }
+      const name = `${parent.name}/${callTok}`;
+      const section = {
+        name,
+        displayPath: `${parent.displayPath} → ${callTok}`,
+        depth: stack.length,
+        isNamed: false,
+        indent,
+        startLine: i,
+        endLine: i,
+        ruleCount: 0,
+      };
+      sections.push(section);
+      stack.push({ indent, section });
+    }
+  }
+
+  while (stack.length) {
+    closeTop(lines.length);
+  }
+
+  return sections;
+}
+
 export function traceTdslNode(tree, historyTokens) {
   let current = tree.rootName;
   const path = [];
@@ -949,12 +1039,40 @@ export function evaluateTdslTree(tree, context) {
   };
 }
 
+function readSavedCustomTdsl(storageKey) {
+  try {
+    if (typeof window === "undefined" || !window.localStorage) return null;
+    const raw = window.localStorage.getItem(storageKey);
+    return typeof raw === "string" && raw.trim() ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeSavedCustomTdsl(storageKey, text) {
+  try {
+    if (typeof window === "undefined" || !window.localStorage) return { saved: false, reason: "localStorage unavailable" };
+    if (text == null) {
+      window.localStorage.removeItem(storageKey);
+      return { saved: true };
+    }
+    window.localStorage.setItem(storageKey, text);
+    return { saved: true };
+  } catch (error) {
+    return { saved: false, reason: error?.message || "localStorage quota exceeded" };
+  }
+}
+
 export class TdslBidder {
-  constructor({ url = DEFAULT_TDSL_URL, onStatus } = {}) {
+  constructor({ url = DEFAULT_TDSL_URL, storageKey = TDSL_CUSTOM_STORAGE_KEY, onStatus } = {}) {
     this.url = url;
+    this.storageKey = storageKey;
     this.onStatus = onStatus;
     this.status = "idle"; // "idle" | "loading" | "ready" | "error"
     this.tree = null;
+    this.defaultText = null;
+    this.sourceText = null;
+    this.isCustom = false;
     this.error = null;
     this.loadPromise = null;
   }
@@ -965,9 +1083,10 @@ export class TdslBidder {
     this.onStatus?.(status, {
       tree: this.tree,
       error,
-      name: this.tree?.name || "brill_jps_diff",
+      name: this.tree?.name || "brill_minus",
       nodeCount: this.tree?.nodeCount || 0,
       ruleCount: this.tree?.ruleCount || 0,
+      isCustom: this.isCustom,
     });
   }
 
@@ -980,8 +1099,26 @@ export class TdslBidder {
         if (!response.ok) {
           throw new Error(`Failed to fetch TDSL system (${response.status})`);
         }
-        const text = await response.text();
-        this.tree = parseTreeDsl(text);
+        const bundledText = await response.text();
+        this.defaultText = bundledText;
+
+        const savedCustom = readSavedCustomTdsl(this.storageKey);
+        if (savedCustom) {
+          try {
+            this.tree = parseTreeDsl(savedCustom);
+            this.sourceText = savedCustom;
+            this.isCustom = savedCustom !== bundledText;
+            this.setStatus("ready", null);
+            return this.tree;
+          } catch (customError) {
+            console.warn("Saved custom TDSL failed to parse; falling back to bundled Brill minus.", customError);
+            writeSavedCustomTdsl(this.storageKey, null);
+          }
+        }
+
+        this.tree = parseTreeDsl(bundledText);
+        this.sourceText = bundledText;
+        this.isCustom = false;
         this.setStatus("ready", null);
         return this.tree;
       } catch (error) {
@@ -990,6 +1127,40 @@ export class TdslBidder {
       }
     })();
     return this.loadPromise;
+  }
+
+  applyCustomText(text, { persist = true } = {}) {
+    const normalized = String(text ?? "");
+    const parsedTree = parseTreeDsl(normalized);
+    const matchesDefault = this.defaultText != null && normalized === this.defaultText;
+    this.tree = parsedTree;
+    this.sourceText = normalized;
+    this.isCustom = !matchesDefault;
+    let storageResult = { saved: true };
+    if (persist) {
+      storageResult = writeSavedCustomTdsl(this.storageKey, matchesDefault ? null : normalized);
+    }
+    this.setStatus("ready", null);
+    return {
+      tree: parsedTree,
+      isCustom: this.isCustom,
+      persisted: storageResult.saved,
+      storageWarning: storageResult.saved ? null : storageResult.reason,
+    };
+  }
+
+  async resetToDefault() {
+    writeSavedCustomTdsl(this.storageKey, null);
+    if (this.defaultText == null) {
+      this.loadPromise = null;
+      await this.init();
+      return { tree: this.tree, isCustom: false };
+    }
+    this.tree = parseTreeDsl(this.defaultText);
+    this.sourceText = this.defaultText;
+    this.isCustom = false;
+    this.setStatus("ready", null);
+    return { tree: this.tree, isCustom: false };
   }
 
   async evaluate(context) {

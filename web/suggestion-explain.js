@@ -211,7 +211,7 @@ function cleanBidExplanation(rawExplanation, action, decision) {
 
 function summarizeEngineTag(decision) {
   if (!decision) return "Bot";
-  if (decision.engine === "TDSL") return "Brill JPS Diff";
+  if (decision.engine === "TDSL") return "Brill minus";
   if (decision.engine === "Hybrid") return decision.model || "BEN + DDS";
   if (decision.engine === "BEN") return "BEN neural";
   if (decision.engine === "WASM") return "WASM heuristic";

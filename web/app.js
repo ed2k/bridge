@@ -35,6 +35,7 @@ import {
   parseDealInput,
 } from "./odds-calculator.js";
 import { initSuitCTool } from "./suitc-tool.js";
+import { initTdslEditor } from "./tdsl-editor.js";
 import {
   SPECIALIZED_DEALS,
   getSpecializedDeal,
@@ -90,11 +91,12 @@ function saveShowAllHands(enabled) {
 function loadSavedBiddingSystem() {
   try {
     const raw = window.localStorage?.getItem(BIDDING_SYSTEM_STORAGE_KEY);
-    if (raw === "ben_hybrid" || raw === "brill_jps_diff") return raw;
+    if (raw === "ben_hybrid") return "ben_hybrid";
+    if (raw === "brill_minus" || raw === "brill_jps_diff") return "brill_minus";
   } catch {
     // Ignore storage errors
   }
-  return "brill_jps_diff";
+  return "brill_minus";
 }
 
 function saveBiddingSystem(system) {
@@ -1225,7 +1227,9 @@ function renderTableCorners() {
         <div class="ct-status ${statusCls}">${escapeHTML(statusText)}</div>
       `;
     } else {
-      const systemName = bot.biddingSystem === "ben_hybrid" ? "BEN Hybrid" : "Brill JPS Diff";
+      const systemName = bot.biddingSystem === "ben_hybrid"
+        ? "BEN Hybrid"
+        : (bot.tdsl?.isCustom ? "Brill minus*" : "Brill minus");
       const oppName = remoteBot.mode === "remote"
         ? (remoteBot.capabilities?.engine || "Remote API")
         : "Local bot";
@@ -1475,7 +1479,7 @@ function renderBiddingSystemControls() {
   const detail = $("#bidding-system-detail");
   if (!tdslBtn || !benBtn || !badge || !detail) return;
 
-  const isTdsl = bot.biddingSystem === "brill_jps_diff";
+  const isTdsl = bot.biddingSystem === "brill_minus";
   tdslBtn.classList.toggle("is-selected", isTdsl);
   tdslBtn.setAttribute("aria-pressed", String(isTdsl));
   benBtn.classList.toggle("is-selected", !isTdsl);
@@ -1491,16 +1495,18 @@ function renderBiddingSystemControls() {
   if (bot.tdslStatus === "ready") {
     const rules = bot.tdslDetail?.ruleCount ?? bot.tdsl.tree?.ruleCount ?? 0;
     const nodes = bot.tdslDetail?.nodeCount ?? bot.tdsl.tree?.nodeCount ?? 0;
-    badge.textContent = "TDSL ready";
+    const isCustom = Boolean(bot.tdslDetail?.isCustom ?? bot.tdsl?.isCustom);
+    badge.textContent = isCustom ? "Local edit" : "Brill minus";
     badge.classList.add("is-tdsl-ok");
-    detail.innerHTML = `Active: <strong>brill_jps_diff.tdsl</strong> (${rules} rules · ${nodes} nodes from <a href="https://github.com/ed2k/bid/blob/main/system/brill_jps_diff.tdsl" target="_blank" rel="noopener noreferrer">ed2k/bid</a>). Uncovered sequences fall through to BEN / Hybrid.`;
+    const editTag = isCustom ? " · local override saved" : "";
+    detail.innerHTML = `Active: <strong>Brill minus</strong> (<code>brill_minus.tdsl</code>, ${rules.toLocaleString()} rules · ${nodes.toLocaleString()} nodes${editTag}). Uncovered sequences fall through to BEN / Hybrid.`;
   } else if (bot.tdslStatus === "error") {
     badge.textContent = "TDSL error";
     badge.classList.add("is-remote-err");
-    detail.textContent = `Could not load brill_jps_diff.tdsl (${bot.tdslDetail?.error?.message || "unknown error"}). Falling through to BEN / Hybrid.`;
+    detail.textContent = `Could not load brill_minus.tdsl (${bot.tdslDetail?.error?.message || "unknown error"}). Falling through to BEN / Hybrid.`;
   } else {
     badge.textContent = "Loading";
-    detail.innerHTML = `Loading <strong>brill_jps_diff.tdsl</strong> from <a href="https://github.com/ed2k/bid/blob/main/system/brill_jps_diff.tdsl" target="_blank" rel="noopener noreferrer">ed2k/bid</a>…`;
+    detail.innerHTML = `Loading <strong>Brill minus</strong> (<code>brill_minus.tdsl</code>)…`;
   }
 }
 
@@ -1946,7 +1952,9 @@ function buildCurrentPostmortemText() {
     return "";
   }
   const audit = auditAuctionExplanations(game.auctionLog, game.initialHands, [NORTH, EAST, SOUTH, WEST]);
-  const biddingSystemLabel = bot.biddingSystem === "ben_hybrid" ? "BEN / Hybrid" : "Brill JPS Diff";
+  const biddingSystemLabel = bot.biddingSystem === "ben_hybrid"
+    ? "BEN / Hybrid"
+    : (bot.tdsl?.isCustom ? "Brill minus (Local edit)" : "Brill minus");
   const opponentModeLabel = remoteBot.mode === "remote"
     ? `Remote (${remoteBot.capabilities?.engine || remoteBot.baseUrl || "Seat API"})`
     : "Local Bot";
@@ -3031,7 +3039,7 @@ function bindEvents() {
 
   $("#opponent-mode-local").addEventListener("click", () => setOpponentMode("local"));
   $("#opponent-mode-remote").addEventListener("click", () => setOpponentMode("remote"));
-  $("#bidding-system-tdsl").addEventListener("click", () => setBiddingSystem("brill_jps_diff"));
+  $("#bidding-system-tdsl").addEventListener("click", () => setBiddingSystem("brill_minus"));
   $("#bidding-system-ben").addEventListener("click", () => setBiddingSystem("ben_hybrid"));
   $("#remote-api-test").addEventListener("click", connectRemoteBot);
   $("#remote-api-retry").addEventListener("click", retryRemoteTurn);
@@ -3134,6 +3142,21 @@ function bindEvents() {
       highestBid: game.highestBid || null,
       currentPlayer: game.currentPlayer,
     }),
+  });
+
+  const tdslEditor = initTdslEditor({
+    bot,
+    getLiveAuctionLog: () => game.auctionLog || [],
+    onApplied: () => {
+      renderBiddingSystemControls();
+      renderEngine();
+      if (booted) refreshHumanSuggestion({ force: true });
+    },
+    openModal: (el) => el.showModal(),
+    closeModal: (el) => el.close(),
+  });
+  $("#open-tdsl-editor")?.addEventListener("click", () => {
+    tdslEditor.open();
   });
 }
 

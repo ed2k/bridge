@@ -7,8 +7,8 @@
     <meta name="description" content="Play contract bridge against BEN-powered neural bots running privately in your browser with WebAssembly." />
     <title>Bridge Room — Play Against WASM Bots</title>
     <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg" />
-    <link rel="stylesheet" href="./styles.css?v=22" />
-    <script type="module" src="./app.js?v=22"></script>
+    <link rel="stylesheet" href="./styles.css?v=23" />
+    <script type="module" src="./app.js?v=23"></script>
   </head>
   <body>
     <div class="app-shell">
@@ -357,11 +357,15 @@
             </div>
 
             <div class="opponent-mode-picker" role="group" aria-label="Local bot bidding system">
-              <button type="button" id="bidding-system-tdsl" data-bidding-system="brill_jps_diff" class="is-selected" aria-pressed="true">Brill JPS Diff</button>
+              <button type="button" id="bidding-system-tdsl" data-bidding-system="brill_minus" class="is-selected" aria-pressed="true">Brill minus</button>
               <button type="button" id="bidding-system-ben" data-bidding-system="ben_hybrid" aria-pressed="false">BEN / Hybrid</button>
             </div>
 
-            <p class="research-status" id="bidding-system-detail">Loading <code>brill_jps_diff.tdsl</code> from <a href="https://github.com/ed2k/bid/blob/main/system/brill_jps_diff.tdsl" target="_blank" rel="noopener noreferrer">ed2k/bid</a>…</p>
+            <div class="bidding-system-actions">
+              <button class="button button-secondary tdsl-open-btn" id="open-tdsl-editor" type="button">View / Edit TDSL</button>
+            </div>
+
+            <p class="research-status" id="bidding-system-detail">Loading <code>brill_minus.tdsl</code>…</p>
           </section>
 
           <details class="panel research-panel" open>
@@ -903,6 +907,67 @@
         </div>
 
         <div class="suitc-results-col" id="suitc-results-area" aria-live="polite"></div>
+      </div>
+    </dialog>
+
+    <dialog class="modal tdsl-modal" id="tdsl-editor-dialog" aria-labelledby="tdsl-editor-title">
+      <div class="modal-head">
+        <div>
+          <span class="eyebrow">Our bot · Local TDSL rules</span>
+          <h2 id="tdsl-editor-title">Brill minus TDSL</h2>
+        </div>
+        <div class="tdsl-head-right">
+          <span class="tdsl-meta-badge" id="tdsl-editor-meta">Loading…</span>
+          <button class="icon-button" type="button" data-close-dialog="tdsl-editor-dialog" aria-label="Close TDSL editor">×</button>
+        </div>
+      </div>
+
+      <div class="tdsl-toolbar">
+        <div class="tdsl-toolbar-group" role="group" aria-label="Editor scope">
+          <button class="button button-quiet tdsl-tool-btn is-selected" id="tdsl-mode-section" type="button" aria-pressed="true">Section view</button>
+          <button class="button button-quiet tdsl-tool-btn" id="tdsl-mode-full" type="button" aria-pressed="false">Full source</button>
+          <button class="button button-secondary tdsl-tool-btn" id="tdsl-jump-live" type="button">Live auction node</button>
+        </div>
+        <div class="tdsl-toolbar-group">
+          <button class="button button-quiet tdsl-tool-btn" id="tdsl-validate-btn" type="button">Validate</button>
+          <button class="button button-quiet tdsl-tool-btn" id="tdsl-import-btn" type="button">Import</button>
+          <input id="tdsl-import-file" type="file" accept=".tdsl,.txt" hidden />
+          <button class="button button-quiet tdsl-tool-btn" id="tdsl-export-btn" type="button">Export .tdsl</button>
+          <button class="button button-quiet tdsl-tool-btn" id="tdsl-reset-btn" type="button">Reset default</button>
+        </div>
+      </div>
+
+      <div class="tdsl-layout">
+        <aside class="tdsl-sidebar" id="tdsl-sidebar" aria-label="TDSL node navigator">
+          <div class="tdsl-filter-wrap">
+            <input id="tdsl-node-filter" type="search" autocomplete="off" spellcheck="false" placeholder="Filter nodes (e.g. root, 1NT, 2C, tko)…" aria-label="Filter TDSL nodes" />
+            <span class="tdsl-section-count" id="tdsl-section-count">0 nodes</span>
+          </div>
+          <div class="tdsl-node-list" id="tdsl-section-list" role="list"></div>
+        </aside>
+
+        <div class="tdsl-editor-col">
+          <div class="tdsl-editor-bar">
+            <div class="tdsl-active-info">
+              <strong id="tdsl-active-path">root</strong>
+              <span id="tdsl-active-lines"></span>
+            </div>
+            <div class="tdsl-find-wrap">
+              <input id="tdsl-find-input" type="search" autocomplete="off" spellcheck="false" placeholder="Find in editor…" aria-label="Find in TDSL editor" />
+              <button class="button button-quiet tdsl-find-btn" id="tdsl-find-next" type="button">Next</button>
+            </div>
+          </div>
+
+          <textarea id="tdsl-code-textarea" class="tdsl-code-textarea" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" aria-label="Brill minus TDSL source code"></textarea>
+
+          <div class="tdsl-footer">
+            <p class="tdsl-editor-status" id="tdsl-editor-status" aria-live="polite"></p>
+            <div class="tdsl-footer-actions">
+              <button class="button button-quiet" id="tdsl-revert-btn" type="button">Revert unsaved</button>
+              <button class="button button-primary" id="tdsl-save-btn" type="button">Save local edit</button>
+            </div>
+          </div>
+        </div>
       </div>
     </dialog>
   </body>

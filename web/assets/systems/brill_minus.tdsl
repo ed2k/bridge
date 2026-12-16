@@ -1,4 +1,4 @@
-SYSTEM brill_jps_diff
+SYSTEM brill_minus
 FALLBACK system/brill_jps_diff.dsl
 
 NODE root:
