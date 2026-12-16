@@ -249,10 +249,12 @@ export class RemoteSeatBot {
     this.status = "idle"; // "idle" | "checking" | "ready" | "error"
     this.error = null;
     this.capabilities = null;
+    this.lastTransport = "direct-browser";
     this.serverConfig = {
+      proxyAvailable: false,
       defaultUrl: DEFAULT_SEAT_API_URL,
       hasServerToken: false,
-      allowedHosts: ["brillservice.aalborgdata.dk", "brill.aalborgdata.dk", "*.aalborgdata.dk"],
+      allowedHosts: [],
     };
     this.abortController = null;
   }
@@ -302,6 +304,7 @@ export class RemoteSeatBot {
       if (!response.ok) return this.serverConfig;
       const data = await response.json();
       this.serverConfig = {
+        proxyAvailable: true,
         defaultUrl: typeof data.defaultUrl === "string" ? data.defaultUrl : "",
         hasServerToken: Boolean(data.hasServerToken),
         allowedHosts: Array.isArray(data.allowedHosts) ? data.allowedHosts : [],
@@ -310,7 +313,8 @@ export class RemoteSeatBot {
         this.baseUrl = this.serverConfig.defaultUrl;
       }
     } catch {
-      // Server config endpoint optional
+      // Static / browser-only mode: talk directly to remote Seat API without server relay.
+      this.serverConfig.proxyAvailable = false;
     }
     return this.serverConfig;
   }
@@ -347,13 +351,30 @@ export class RemoteSeatBot {
     }
   }
 
-  shouldUseProxy(parsedUrl) {
-    if (parsedUrl.protocol !== "https:") return false;
+  canUseProxy(parsedUrl) {
+    if (!this.serverConfig.proxyAvailable || parsedUrl.protocol !== "https:") return false;
     const host = parsedUrl.hostname.toLowerCase();
     return this.serverConfig.allowedHosts.some((pattern) => hostnameMatchesPattern(host, pattern));
   }
 
-  async requestEndpoint(action, params = {}, { signal } = {}) {
+  requiresServerTokenProxy(parsedUrl) {
+    if (!this.serverConfig.hasServerToken || !this.serverConfig.defaultUrl) return false;
+    if (!this.canUseProxy(parsedUrl)) return false;
+    try {
+      const defaultParsed = new URL(this.serverConfig.defaultUrl);
+      const defaultBase = defaultParsed.pathname.replace(/\/+$/, "");
+      const targetBase = parsedUrl.pathname.replace(/\/+$/, "");
+      return defaultParsed.origin.toLowerCase() === parsedUrl.origin.toLowerCase() && defaultBase === targetBase;
+    } catch {
+      return false;
+    }
+  }
+
+  shouldUseProxy(parsedUrl) {
+    return this.requiresServerTokenProxy(parsedUrl);
+  }
+
+  async requestEndpoint(action, params = {}, { signal, forceProxy = false } = {}) {
     const started = performance.now();
     const check = validateSeatApiBaseUrl(this.baseUrl);
     if (!check.ok) {
@@ -369,7 +390,7 @@ export class RemoteSeatBot {
       });
     }
 
-    const useProxy = this.shouldUseProxy(check.parsed);
+    const useProxy = forceProxy ? this.canUseProxy(check.parsed) : this.shouldUseProxy(check.parsed);
     const transport = useProxy ? "server-proxy" : "direct-browser";
     const basePath = check.parsed.pathname.replace(/\/+$/, "");
     const suffix = action === "probe" ? "/" : `/${action}`;
@@ -435,6 +456,7 @@ export class RemoteSeatBot {
       }
 
       if (action === "probe") {
+        this.lastTransport = transport;
         if (useProxy && data && typeof data === "object" && "capabilities" in data) {
           return {
             capabilities: data.capabilities || {},
@@ -476,6 +498,7 @@ export class RemoteSeatBot {
         );
       }
 
+      this.lastTransport = transport;
       return {
         data,
         debug: {
@@ -491,6 +514,9 @@ export class RemoteSeatBot {
       };
     } catch (error) {
       if (error?.debug) throw error;
+      if (!useProxy && !forceProxy && error instanceof TypeError && this.canUseProxy(check.parsed)) {
+        return this.requestEndpoint(action, params, { signal, forceProxy: true });
+      }
       if (error?.name === "AbortError") {
         throw makeRemoteError(
           signal?.aborted

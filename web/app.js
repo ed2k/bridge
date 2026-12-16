@@ -1598,8 +1598,7 @@ function renderOpponentControls() {
   } else if (remoteBot.status === "ready") {
     const parts = [remoteBot.engineLabel];
     if (cap.build) parts.push(`build ${cap.build}`);
-    const check = validateSeatApiBaseUrl(remoteBot.baseUrl);
-    const via = check.ok && remoteBot.shouldUseProxy(check.parsed) ? "via server proxy" : "direct CORS";
+    const via = remoteBot.lastTransport === "server-proxy" ? "via server proxy" : "direct browser";
     detail.textContent = `Connected to ${parts.join(" · ")} (${via}). East & West require this Seat API (no auto-fallback on error).`;
   } else if (remoteBot.status === "error") {
     detail.textContent = `${remoteBot.error?.message || "Connection failed."} Play pauses on error without falling back — see Bot thinking log for full request/response details.`;
