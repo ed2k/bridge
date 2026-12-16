@@ -323,17 +323,18 @@ export class BridgeBot {
     return { hcp: packed & 255, distribution: (packed >>> 8) & 255 };
   }
 
-  async bid(context) {
+  async evaluateBid(context, { emit = true } = {}) {
     const started = performance.now();
     let tdslFallbackNote = "";
     if (this.biddingSystem === "brill_jps_diff") {
       const tdslResult = await this.tdsl.evaluate(context);
       if (tdslResult?.matched) {
-        this.emitDecision({
+        const decision = {
           ...tdslResult.decision,
           durationMs: elapsedSince(started),
-        });
-        return tdslResult.action;
+        };
+        if (emit) this.emitDecision(decision);
+        return { action: tdslResult.action, decision };
       }
       if (tdslResult?.reason) {
         tdslFallbackNote = `${tdslResult.reason} — continuing with BEN/Hybrid`;
@@ -372,7 +373,7 @@ export class BridgeBot {
         const result = await this.search(context, neural, "bid");
         if (result) {
           const { action: selected, meta } = attachFallbackExplanation(actionForBidId(result.selected), "hybrid");
-          this.emitDecision({
+          const decision = {
             ...neural.decision,
             engine: "Hybrid",
             model: this.hybridLabel(),
@@ -382,22 +383,24 @@ export class BridgeBot {
             stats: result.stats,
             searchWeight: this.hybridOptions.searchWeight,
             ...meta,
-          });
-          return selected;
+          };
+          if (emit) this.emitDecision(decision);
+          return { action: selected, decision };
         }
       } catch (error) {
         searchError = error;
         console.warn("Hybrid auction search failed; keeping the BEN bid.", error);
       }
       const { action: neuralAction, meta } = attachFallbackExplanation(neural.action, "ben");
-      this.emitDecision({
+      const decision = {
         ...neural.decision,
         selected: neuralAction,
         durationMs: elapsedSince(started),
         ...meta,
         error: searchError?.message ?? this.neuralFailure?.message ?? this.ben.error?.message,
-      });
-      return neuralAction;
+      };
+      if (emit) this.emitDecision(decision);
+      return { action: neuralAction, decision };
     }
 
     let action;
@@ -432,7 +435,7 @@ export class BridgeBot {
     }
 
     const { action: enrichedFallback, meta } = attachFallbackExplanation(action, engine.toLowerCase());
-    this.emitDecision({
+    const decision = {
       phase: "bid",
       stage: "auction",
       seat: context.seat,
@@ -444,12 +447,41 @@ export class BridgeBot {
       durationMs: elapsedSince(started),
       ...meta,
       error: this.neuralFailure?.message ?? this.ben.error?.message,
-    });
-    return enrichedFallback;
+    };
+    if (emit) this.emitDecision(decision);
+    return { action: enrichedFallback, decision };
   }
 
-  async play(context) {
+  async bid(context) {
+    const { action } = await this.evaluateBid(context, { emit: true });
+    return action;
+  }
+
+  async suggestBid(context) {
+    return this.evaluateBid(context, { emit: false });
+  }
+
+  async evaluatePlay(context, { emit = true } = {}) {
     const started = performance.now();
+    const legal = playableCards(context);
+    if (!emit && legal.length === 1) {
+      const forcedCard = legal[0];
+      return {
+        card: forcedCard,
+        decision: {
+          phase: "play",
+          stage: context.trick.length === 0 && (context.trickHistory?.length ?? 0) === 0 ? "opening-lead" : "card-play",
+          seat: context.seat,
+          engine: "Forced",
+          model: "single-legal",
+          selected: forcedCard,
+          candidates: [{ card: forcedCard, score: 1 }],
+          legalCount: 1,
+          durationMs: 1,
+        },
+      };
+    }
+
     const neural = await this.neuralPlayEvaluation(context);
     if (neural) {
       let searchError = null;
@@ -462,7 +494,7 @@ export class BridgeBot {
             model: this.hybridLabel(),
             selected: result.selected,
             candidates: result.candidates.slice(0, 3),
-            legalCount: playableCards(context).length,
+            legalCount: legal.length,
             durationMs: elapsedSince(started),
             stats: result.stats,
             searchWeight: this.hybridOptions.searchWeight,
@@ -473,8 +505,8 @@ export class BridgeBot {
             activeDeal: context.activeDeal || null,
           });
           if (playExplanation) decisionPayload.explanation = playExplanation;
-          this.emitDecision(decisionPayload);
-          return result.selected;
+          if (emit) this.emitDecision(decisionPayload);
+          return { card: result.selected, decision: decisionPayload };
         }
       } catch (error) {
         searchError = error;
@@ -482,7 +514,7 @@ export class BridgeBot {
       }
       const fallbackDecision = {
         ...neural.decision,
-        legalCount: playableCards(context).length,
+        legalCount: legal.length,
         durationMs: elapsedSince(started),
         error: searchError?.message ?? this.neuralFailure?.message ?? this.ben.error?.message,
       };
@@ -492,8 +524,8 @@ export class BridgeBot {
         activeDeal: context.activeDeal || null,
       });
       if (fallbackExplanation) fallbackDecision.explanation = fallbackExplanation;
-      this.emitDecision(fallbackDecision);
-      return neural.card;
+      if (emit) this.emitDecision(fallbackDecision);
+      return { card: neural.card, decision: fallbackDecision };
     }
 
     let selected;
@@ -533,9 +565,8 @@ export class BridgeBot {
       model = "bridge_bot.wasm";
     }
 
-    const legal = playableCards(context);
     if (!legal.includes(selected)) selected = legal[0];
-    this.emitDecision({
+    const decision = {
       phase: "play",
       stage: context.trick.length === 0 && (context.trickHistory?.length ?? 0) === 0 ? "opening-lead" : "card-play",
       seat: context.seat,
@@ -546,7 +577,17 @@ export class BridgeBot {
       legalCount: legal.length,
       durationMs: elapsedSince(started),
       error: this.neuralFailure?.message ?? this.ben.error?.message,
-    });
-    return selected;
+    };
+    if (emit) this.emitDecision(decision);
+    return { card: selected, decision };
+  }
+
+  async play(context) {
+    const { card } = await this.evaluatePlay(context, { emit: true });
+    return card;
+  }
+
+  async suggestPlay(context) {
+    return this.evaluatePlay(context, { emit: false });
   }
 }

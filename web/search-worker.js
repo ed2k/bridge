@@ -1,6 +1,51 @@
-importScripts("./dds-core.js");
-importScripts("./hybrid-worker-core.js");
-importScripts("./postmortem-core.js");
+const loadedScripts = new Set();
+
+async function importScriptWithRetry(relativePath, attempts = 4) {
+  if (loadedScripts.has(relativePath)) return;
+  const resolvedUrl = new URL(relativePath, self.location.href).href;
+  let lastError = null;
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    try {
+      const url = attempt === 1
+        ? resolvedUrl
+        : `${resolvedUrl}${resolvedUrl.includes("?") ? "&" : "?"}retry=${attempt}&t=${Date.now()}`;
+      importScripts(url);
+      loadedScripts.add(relativePath);
+      return;
+    } catch (error) {
+      lastError = error;
+      if (attempt < attempts) {
+        await new Promise((resolve) => setTimeout(resolve, 150 * attempt));
+      }
+    }
+  }
+  throw lastError || new Error(`Failed to load worker script: ${relativePath}`);
+}
+
+let coreScriptsPromise = null;
+function ensureCoreScripts() {
+  if (!coreScriptsPromise) {
+    coreScriptsPromise = (async () => {
+      await importScriptWithRetry("./dds-core.js");
+      await importScriptWithRetry("./hybrid-worker-core.js");
+    })().catch((error) => {
+      coreScriptsPromise = null;
+      throw error;
+    });
+  }
+  return coreScriptsPromise;
+}
+
+let postmortemScriptPromise = null;
+function ensurePostmortemScript() {
+  if (!postmortemScriptPromise) {
+    postmortemScriptPromise = importScriptWithRetry("./postmortem-core.js").catch((error) => {
+      postmortemScriptPromise = null;
+      throw error;
+    });
+  }
+  return postmortemScriptPromise;
+}
 
 class DdsWorkerClient {
   constructor({ onStatus } = {}) {
@@ -365,6 +410,7 @@ const suitcClient = new SuitCWorkerClient({
 });
 
 async function initialize() {
+  await ensureCoreScripts();
   await Promise.allSettled([ddsClient.init(), suitcClient.init()]);
   return {
     dds: ddsClient.available,
@@ -377,8 +423,17 @@ async function initialize() {
 self.onmessage = async (event) => {
   const message = event.data || {};
   if (message.type === "init") {
-    const status = await initialize();
-    self.postMessage({ type: "ready", ...status });
+    try {
+      const status = await initialize();
+      self.postMessage({ type: "ready", ...status });
+    } catch (error) {
+      self.postMessage({
+        type: "ready",
+        dds: false,
+        suitc: false,
+        error: error?.message || String(error),
+      });
+    }
     return;
   }
   if (message.type === "ping") {
@@ -387,7 +442,7 @@ self.onmessage = async (event) => {
   }
   if (message.type === "postmortem") {
     try {
-      await initialize();
+      await Promise.all([initialize(), ensurePostmortemScript()]);
       ddsClient.beginEvaluation();
       if (!ddsClient.available) {
         throw ddsClient.error || new Error("DDS WebAssembly solver is unavailable for postmortem analysis.");

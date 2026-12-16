@@ -705,9 +705,23 @@ function inferBrillMeansAndAlert(nodeName, topRule, pathTokens) {
   return { means: "", alert: false };
 }
 
+function matchesPublicAuctionLen(rule, auctionLen) {
+  for (const cond of rule.conditions || []) {
+    if (cond.key !== "auction_len" || typeof cond.value !== "number") continue;
+    if (cond.op === "==" && auctionLen !== cond.value) return false;
+    if (cond.op === "!=" && auctionLen === cond.value) return false;
+    if (cond.op === "<=" && auctionLen > cond.value) return false;
+    if (cond.op === "<" && auctionLen >= cond.value) return false;
+    if (cond.op === ">=" && auctionLen < cond.value) return false;
+    if (cond.op === ">" && auctionLen <= cond.value) return false;
+  }
+  return true;
+}
+
 function buildBrillTdslExplanation(node, topRule, pathTokens) {
+  const publicAuctionLen = Array.isArray(pathTokens) ? pathTokens.length : 0;
   const sameCallRules = (node?.rules || []).filter(
-    (r) => !r.isNegative && r.callToken === topRule.callToken,
+    (r) => !r.isNegative && r.callToken === topRule.callToken && (r === topRule || matchesPublicAuctionLen(r, publicAuctionLen)),
   );
   // If the winning rule has no Brill-mappable conditions (e.g., an unconditional
   // fallback TRUE rule), do NOT emit stricter sibling branches' `requires`,

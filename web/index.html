@@ -7,8 +7,8 @@
     <meta name="description" content="Play contract bridge against BEN-powered neural bots running privately in your browser with WebAssembly." />
     <title>Bridge Room — Play Against WASM Bots</title>
     <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg" />
-    <link rel="stylesheet" href="./styles.css?v=11" />
-    <script type="module" src="./app.js?v=11"></script>
+    <link rel="stylesheet" href="./styles.css?v=18" />
+    <script type="module" src="./app.js?v=16"></script>
   </head>
   <body>
     <div class="app-shell">
@@ -139,6 +139,21 @@
             </aside>
           </div>
 
+          <section class="suggestion-bar" id="suggestion-bar" aria-label="Bot suggestion" aria-live="polite" hidden>
+            <div class="suggestion-main">
+              <div class="suggestion-head">
+                <span class="suggestion-kicker" id="suggestion-kicker">Bot suggests</span>
+                <strong class="suggestion-call" id="suggestion-call">—</strong>
+                <span class="suggestion-meta" id="suggestion-meta"></span>
+              </div>
+              <p class="suggestion-reason" id="suggestion-reason"></p>
+              <div class="suggestion-alts" id="suggestion-alts" hidden></div>
+            </div>
+            <div class="suggestion-actions">
+              <button class="button button-primary suggestion-apply" id="suggestion-apply" type="button" hidden>Apply</button>
+            </div>
+          </section>
+
           <section class="technique-panel" id="deal-coaching" aria-label="Deal technique guide" hidden>
             <div class="technique-head">
               <div>
@@ -168,6 +183,7 @@
             </div>
             <div class="hand-bar-actions">
               <button class="button button-secondary" id="open-result-review" type="button" hidden>Postmortem</button>
+              <button class="button button-secondary table-toggle is-active" id="toggle-bot-hints" type="button" aria-pressed="true">Bot hints on</button>
               <button class="button button-secondary table-toggle is-active" id="toggle-all-hands" type="button" aria-pressed="true">Show all hands</button>
               <button class="button button-secondary auto-play-toggle" id="auto-play-south" type="button" aria-pressed="false">Auto play South</button>
             </div>
@@ -229,6 +245,7 @@
                 <button class="button button-ghost" id="double-bid" type="button">Double</button>
                 <button class="button button-ghost" id="redouble-bid" type="button">Redouble</button>
               </div>
+              <div class="bid-suggestion-inline" id="bid-suggestion-inline" aria-live="polite" hidden></div>
               <p class="control-note" id="control-note">Bots bid automatically. Your turn is highlighted.</p>
             </div>
 

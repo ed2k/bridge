@@ -22,6 +22,8 @@ import { DEFAULT_SEAT_API_URL, RemoteSeatBot, validateSeatApiBaseUrl } from "./s
 import { actionForBidId, bidIdForAction } from "./ben_features.js";
 import { auditAuctionExplanations } from "./explanation-audit.js";
 import { estimateSeatFromAuction } from "./bid-estimation.js";
+import { formatBidSuggestion, formatPlaySuggestion } from "./suggestion-explain.js";
+import { formatPostmortemText } from "./postmortem-export.js";
 import {
   SPECIALIZED_DEALS,
   getSpecializedDeal,
@@ -34,6 +36,26 @@ const $$ = (selector) => [...document.querySelectorAll(selector)];
 const OPPONENT_STORAGE_KEY = "bridgeRoom.opponentConfig.v1";
 const BIDDING_SYSTEM_STORAGE_KEY = "bridgeRoom.biddingSystem.v1";
 const SHOW_ALL_HANDS_STORAGE_KEY = "bridgeRoom.showAllHands.v1";
+const BOT_HINTS_STORAGE_KEY = "bridgeRoom.botHints.v1";
+
+function loadSavedBotHints() {
+  try {
+    const raw = window.localStorage?.getItem(BOT_HINTS_STORAGE_KEY);
+    if (raw === "false") return false;
+    if (raw === "true") return true;
+  } catch {
+    // Ignore storage errors
+  }
+  return true;
+}
+
+function saveBotHints(enabled) {
+  try {
+    window.localStorage?.setItem(BOT_HINTS_STORAGE_KEY, String(enabled));
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 function loadSavedShowAllHands() {
   try {
@@ -113,6 +135,7 @@ const bot = new BridgeBot({
     renderEngine();
     renderHybridStatus(detail);
     renderBiddingSystemControls();
+    if (booted) refreshHumanSuggestion();
   },
   onDecision: (decision) => recordBotDecision(decision),
 });
@@ -135,6 +158,19 @@ let botDecisions = [];
 let latestTechniqueNote = null;
 let southAutoPlay = false;
 let showAllHands = loadSavedShowAllHands();
+let showBotHints = loadSavedBotHints();
+let suggestionToken = 0;
+let humanSuggestion = {
+  key: null,
+  status: "idle",
+  phase: null,
+  seat: null,
+  action: null,
+  card: null,
+  decision: null,
+  formatted: null,
+  error: null,
+};
 let scoredDeal = null;
 let resultShownDeal = null;
 let postmortemState = { dealNumber: null, status: "idle", report: null, error: null };
@@ -181,17 +217,84 @@ function cardHTML(cardId, options = {}) {
   return `<div class="${classes}" role="img" aria-label="${label}">${content}</div>`;
 }
 
-function miniHandHTML(count, estimation = null) {
+function miniHandHTML(count, estimation = null, { inTrickSet = new Set() } = {}) {
   if (!estimation || !estimation.hasEstimate) {
     const backs = Array.from({ length: Math.min(count, 6) }, () => '<span class="mini-card" aria-hidden="true"></span>').join("");
     return `<div class="hidden-hand"><div class="mini-hand">${backs}</div><span class="hidden-hand-count">${count} hidden</span></div>`;
   }
 
-  const backs = Array.from({ length: Math.min(count, 4) }, () => '<span class="mini-card" aria-hidden="true"></span>').join("");
   const primaryText = estimation.hcpLabel || estimation.bidTrail || `${count} hidden`;
   const usedTrailAsPrimary = !estimation.hcpLabel && Boolean(estimation.bidTrail);
   const secondaryText = estimation.shapeLabel
     || (!usedTrailAsPrimary && estimation.bidTrail === "Passed" ? "Passed" : "");
+
+  const titleAttr = estimation.tooltip ? ` title="${escapeHTML(estimation.tooltip)}"` : "";
+
+  if (estimation.isPlayView) {
+    const rowsHtml = estimation.suits.map((s) => {
+      const rowCls = [
+        "bid-est-row",
+        s.isRed ? "is-red" : "is-black",
+        s.exhausted ? "is-exhausted" : "",
+        s.isVoid ? "is-void-row" : "",
+      ].filter(Boolean).join(" ");
+
+      let lenTitle = `Estimated ${s.symbol} length: ${s.text}`;
+      if (s.playedCount > 0 && s.remainingMax !== null) {
+        const remText = s.remainingMin === s.remainingMax
+          ? `${s.remainingMin}`
+          : `${s.remainingMin}–${s.remainingMax}`;
+        lenTitle = `${s.symbol} total ${s.text} (${s.playedCount} played, ${remText} left)`;
+      } else if (s.playedCount > 0) {
+        lenTitle = `${s.symbol} total ${s.text} (${s.playedCount} played)`;
+      }
+
+      const lenCls = `est-suit-len${s.constrained ? " is-known" : ""}${s.showedOut ? " is-exact" : ""}`;
+      let cardsHtml = "";
+      if (s.cards.length > 0) {
+        cardsHtml = s.cards.map((c) => {
+          if (c.status === "played") {
+            const inTrick = inTrickSet.has(c.cardId);
+            const cls = `est-card is-played${inTrick ? " is-in-trick" : ""}`;
+            const label = inTrick ? `In trick: ${s.symbol}${c.label}` : `Played: ${s.symbol}${c.label}`;
+            return `<span class="${cls}" title="${escapeHTML(label)}" aria-label="${escapeHTML(label)}">${escapeHTML(c.label)}</span>`;
+          }
+          if (c.status === "certain") {
+            const label = `Certain: ${s.symbol}${c.label}`;
+            return `<span class="est-card is-certain" title="${escapeHTML(label)}" aria-label="${escapeHTML(label)}">${escapeHTML(c.label)}</span>`;
+          }
+          const pct = Math.round((c.prob || 0) * 100);
+          const label = `Likely: ${s.symbol}${c.label} (${pct}%)`;
+          return `<span class="est-card is-likely" title="${escapeHTML(label)}" aria-label="${escapeHTML(label)}">${escapeHTML(c.label)}</span>`;
+        }).join("");
+      } else if (s.isVoid) {
+        cardsHtml = '<span class="est-void" aria-label="Void">—</span>';
+      }
+
+      return `<div class="${rowCls}" data-suit="${s.suit}"><span class="est-suit-glyph" aria-hidden="true">${s.symbol}</span><span class="${lenCls}" title="${escapeHTML(lenTitle)}">${escapeHTML(s.text)}</span><div class="est-suit-cards">${cardsHtml}</div></div>`;
+    }).join("");
+
+    let footText = "";
+    if (estimation.noHonorsLeft) {
+      footText = estimation.bidTrail && estimation.bidTrail !== "Passed"
+        ? `${estimation.bidTrail} · No honors left`
+        : "No honors left";
+    } else if (estimation.note) {
+      footText = !usedTrailAsPrimary && estimation.bidTrail && estimation.bidTrail !== "Passed"
+        ? `${estimation.bidTrail} · ${estimation.note}`
+        : estimation.note;
+    } else if (!usedTrailAsPrimary && estimation.bidTrail && estimation.bidTrail !== "Passed") {
+      footText = `Bid ${estimation.bidTrail}`;
+    }
+
+    const footHtml = footText
+      ? `<div class="bid-est-foot"${titleAttr}>${escapeHTML(footText)}</div>`
+      : "";
+
+    return `<div class="hidden-hand has-estimate is-play-view"${titleAttr}><div class="bid-est-head"><div class="bid-est-summary"><span class="bid-est-hcp">${escapeHTML(primaryText)}</span>${secondaryText ? `<span class="bid-est-sep" aria-hidden="true">·</span><span class="bid-est-shape">${escapeHTML(secondaryText)}</span>` : ""}</div></div><div class="bid-est-rows" aria-label="Estimated hand by suit">${rowsHtml}</div>${footHtml}</div>`;
+  }
+
+  const backs = Array.from({ length: Math.min(count, 4) }, () => '<span class="mini-card" aria-hidden="true"></span>').join("");
 
   const suitsHtml = estimation.hasSuitBounds
     ? `<div class="bid-est-suits" aria-label="Estimated suit lengths">${estimation.suits.map((s) => {
@@ -199,6 +302,24 @@ function miniHandHTML(count, estimation = null) {
         return `<span class="${cls}"><span class="bid-est-glyph" aria-hidden="true">${s.symbol}</span><span class="bid-est-len">${escapeHTML(s.text)}</span></span>`;
       }).join("")}</div>`
     : "";
+
+  let honorsHtml = "";
+  if (estimation.hasLikelyHonors) {
+    const label = estimation.allHonorsCertain ? "Holds" : "Likely";
+    const chips = estimation.likelyHonors.map((s) => {
+      const ranks = s.honors.map((h) => {
+        const cls = h.certain ? "bid-est-honor-rank is-certain" : "bid-est-honor-rank";
+        return `<span class="${cls}">${escapeHTML(h.label)}</span>`;
+      }).join("");
+      const cls = `bid-est-honor-suit ${s.isRed ? "is-red" : "is-black"}`;
+      return `<span class="${cls}"><span class="bid-est-honor-glyph" aria-hidden="true">${s.symbol}</span>${ranks}</span>`;
+    }).join("");
+    const honorsTitle = estimation.honorsTooltip ? ` title="${escapeHTML(estimation.honorsTooltip)}"` : "";
+    honorsHtml = `<div class="bid-est-honors" aria-label="${escapeHTML(estimation.honorsTooltip || "Likely honors")}"${honorsTitle}><span class="bid-est-honors-label">${label}</span><span class="bid-est-honors-list">${chips}</span></div>`;
+  } else if (estimation.noHonorsLeft) {
+    const honorsTitle = estimation.honorsTooltip ? ` title="${escapeHTML(estimation.honorsTooltip)}"` : "";
+    honorsHtml = `<div class="bid-est-honors is-empty"${honorsTitle}><span class="bid-est-honors-label">Honors</span><span class="bid-est-honors-none">None left</span></div>`;
+  }
 
   let footText = "";
   if (estimation.note) {
@@ -209,29 +330,34 @@ function miniHandHTML(count, estimation = null) {
     }
   } else if (!usedTrailAsPrimary && estimation.bidTrail && estimation.bidTrail !== "Passed") {
     footText = `Bid ${estimation.bidTrail}`;
-  } else if (!estimation.hasBounds && count > 0) {
+  } else if (!estimation.hasBounds && !estimation.hasLikelyHonors && count > 0) {
     footText = `${count} hidden`;
   }
 
-  const titleAttr = estimation.tooltip ? ` title="${escapeHTML(estimation.tooltip)}"` : "";
   const footHtml = footText
     ? `<div class="bid-est-foot"${titleAttr}>${escapeHTML(footText)}</div>`
     : "";
 
-  return `<div class="hidden-hand has-estimate"${titleAttr}><div class="bid-est-head"><div class="mini-hand is-compact" aria-hidden="true">${backs}</div><div class="bid-est-summary"><span class="bid-est-hcp">${escapeHTML(primaryText)}</span>${secondaryText ? `<span class="bid-est-sep" aria-hidden="true">·</span><span class="bid-est-shape">${escapeHTML(secondaryText)}</span>` : ""}</div></div>${suitsHtml}${footHtml}</div>`;
+  return `<div class="hidden-hand has-estimate"${titleAttr}><div class="bid-est-head"><div class="mini-hand is-compact" aria-hidden="true">${backs}</div><div class="bid-est-summary"><span class="bid-est-hcp">${escapeHTML(primaryText)}</span>${secondaryText ? `<span class="bid-est-sep" aria-hidden="true">·</span><span class="bid-est-shape">${escapeHTML(secondaryText)}</span>` : ""}</div></div>${suitsHtml}${honorsHtml}${footHtml}</div>`;
 }
 
 function isSeatVisible(seat) {
   if (seat === SOUTH) return true;
   if (showAllHands) return true;
   if (game.phase === "complete" || game.phase === "passed") return true;
+  if (game.phase === "playing" && game.userIsDeclarer && seat === NORTH) {
+    return true;
+  }
   if (game.phase === "playing" && seat === game.dummy) {
     return game.trickHistory.length > 0 || game.trick.length > 0 || game.userIsDeclarer;
   }
   return false;
 }
 
-function suitHandHTML(seat, { interactive = false, isTurn = false, legalSet = new Set() } = {}) {
+function suitHandHTML(
+  seat,
+  { interactive = false, isTurn = false, legalSet = new Set(), suggestedCard = null, suggestedTitle = "" } = {},
+) {
   const initialCards = game.initialHands?.[seat] || game.hands[seat] || [];
   const remainingSet = new Set(game.hands[seat] || []);
   const inTrickSet = new Set((game.trick || []).filter((play) => play.seat === seat).map((play) => play.card));
@@ -256,14 +382,21 @@ function suitHandHTML(seat, { interactive = false, isTurn = false, legalSet = ne
           if (interactive) {
             const playable = isTurn && legalSet.has(cardId);
             const illegal = isTurn && !playable;
+            const suggested = playable && suggestedCard === cardId;
             const cls = [
               "suit-card",
               "is-interactive",
               playable ? "is-playable" : "",
+              suggested ? "is-suggested" : "",
               illegal ? "is-illegal" : "",
             ].filter(Boolean).join(" ");
-            const label = playable ? `Play ${cardLabel(cardId)}` : cardLabel(cardId);
-            return `<button type="button" class="${cls}" data-card="${cardId}" data-hand="${handKey}" aria-label="${label}" ${playable ? "" : "disabled"}>${rank}</button>`;
+            const label = suggested
+              ? `Play ${cardLabel(cardId)} (Bot suggested)`
+              : playable
+                ? `Play ${cardLabel(cardId)}`
+                : cardLabel(cardId);
+            const titleAttr = suggested && suggestedTitle ? ` title="${escapeHTML(suggestedTitle)}"` : "";
+            return `<button type="button" class="${cls}" data-card="${cardId}" data-hand="${handKey}" aria-label="${escapeHTML(label)}"${titleAttr} ${playable ? "" : "disabled"}>${rank}</button>`;
           }
           return `<span class="suit-card" aria-label="${cardLabel(cardId)}">${rank}</span>`;
         }).join("")
@@ -282,6 +415,12 @@ function renderSeat(seat, id) {
 
   const isOpponent = seat === EAST || seat === WEST;
   const remoteTag = isOpponent && remoteBot.mode === "remote" ? ` · ${remoteBot.capabilities?.engine || "Remote"}` : "";
+  const isNorthDeclaring = (game.phase === "playing" || game.phase === "complete") && game.declarer === NORTH;
+  const avatarEl = element.querySelector(".seat-avatar");
+  if (avatarEl && (seat === NORTH || seat === SOUTH)) {
+    const isYouAvatar = isNorthDeclaring ? seat === NORTH : seat === SOUTH;
+    avatarEl.classList.toggle("is-you", isYouAvatar);
+  }
   let roleText = seat === SOUTH
     ? (southAutoPlay ? "You · Auto" : "You")
     : seat === NORTH
@@ -289,13 +428,13 @@ function renderSeat(seat, id) {
       : `Opponent${remoteTag}`;
   if (game.phase === "playing" || game.phase === "complete") {
     if (seat === game.declarer) {
-      roleText = seat === SOUTH ? (southAutoPlay ? "Declarer · Auto" : "Declarer · You") : `Declarer${remoteTag}`;
+      roleText = (seat === SOUTH || (seat === NORTH && game.userIsDeclarer))
+        ? (southAutoPlay ? "Declarer · Auto" : "Declarer · You")
+        : `Declarer${remoteTag}`;
     } else if (seat === game.dummy) {
-      roleText = seat === NORTH && game.userIsDeclarer
+      roleText = (seat === NORTH || seat === SOUTH) && game.userIsDeclarer
         ? (southAutoPlay ? "Dummy · Auto" : "Dummy · your control")
-        : seat === SOUTH
-          ? "Dummy · You"
-          : `Dummy${remoteTag}`;
+        : `Dummy${remoteTag}`;
     }
   }
   role.textContent = roleText;
@@ -310,13 +449,27 @@ function renderSeat(seat, id) {
   let estimation = null;
   if (!visible) {
     const visibleHcpBySeat = [null, null, null, null];
+    const visibleInitialHands = [null, null, null, null];
     for (let s = 0; s < 4; s += 1) {
       if (isSeatVisible(s)) {
         const cards = game.initialHands?.[s] || game.hands[s] || [];
-        if (cards.length) visibleHcpBySeat[s] = bot.metrics(cards).hcp;
+        if (cards.length) {
+          visibleHcpBySeat[s] = bot.metrics(cards).hcp;
+          visibleInitialHands[s] = cards;
+        }
       }
     }
-    estimation = estimateSeatFromAuction(seat, game.auctionLog, { visibleHcpBySeat });
+    const playedTricks = (game.trickHistory || []).map((entry) => entry.cards || []);
+    if (!game.trickClosed && game.trick?.length) {
+      playedTricks.push(game.trick);
+    }
+    estimation = estimateSeatFromAuction(seat, game.auctionLog, {
+      visibleHcpBySeat,
+      visibleInitialHands,
+      playedTricks,
+      phase: game.phase,
+      contract: game.contract,
+    });
   }
 
   if (metaEl) {
@@ -330,16 +483,16 @@ function renderSeat(seat, id) {
       metaEl.textContent = remainingCount < initialCards.length
         ? `~${estimation.hcpLabel} · ${remainingCount} left`
         : `~${estimation.hcpLabel}`;
-      metaEl.title = "Estimated from bidding";
+      metaEl.title = estimation.isPlayView ? "Estimated from bidding & play" : "Estimated from bidding";
     } else {
       metaEl.textContent = `${remainingCount} cards`;
       metaEl.title = "";
     }
   }
 
-  const interactive =
-    seat === SOUTH ||
-    (seat === NORTH && game.phase === "playing" && game.userIsDeclarer && game.dummy === NORTH);
+  const interactive = game.phase === "playing"
+    ? game.userControls(seat)
+    : seat === SOUTH;
   const isTurn =
     interactive &&
     game.phase === "playing" &&
@@ -347,17 +500,32 @@ function renderSeat(seat, id) {
     game.currentPlayer === seat &&
     !southAutoPlay;
   const legalSet = isTurn ? new Set(game.legalCards(seat)) : new Set();
+  const activePlaySuggestion =
+    isTurn &&
+    showBotHints &&
+    humanSuggestion.status === "ready" &&
+    humanSuggestion.phase === "play" &&
+    humanSuggestion.seat === seat &&
+    humanSuggestion.card != null
+      ? humanSuggestion
+      : null;
+  const suggestedCard = activePlaySuggestion ? activePlaySuggestion.card : null;
+  const suggestedTitle = activePlaySuggestion?.formatted?.reason
+    ? `Bot suggests ${activePlaySuggestion.formatted.label}: ${activePlaySuggestion.formatted.reason}`
+    : "";
 
+  const inTrickSet = new Set((game.trick || []).filter((play) => play.seat === seat).map((play) => play.card));
   element.classList.toggle("is-interactive-turn", isTurn);
   handEl.classList.toggle("is-hidden-hand", !visible);
   handEl.innerHTML = visible
-    ? suitHandHTML(seat, { interactive, isTurn, legalSet })
-    : miniHandHTML(remainingCount, estimation);
+    ? suitHandHTML(seat, { interactive, isTurn, legalSet, suggestedCard, suggestedTitle })
+    : miniHandHTML(remainingCount, estimation, { inTrickSet });
   const estAria = estimation?.hasEstimate
     ? `, estimated ${[
         estimation.hcpLabel,
         estimation.shapeLabel,
         ...estimation.suits.filter((s) => s.constrained).map((s) => `${s.symbol}${s.text}`),
+        estimation.honorsTooltip || "",
       ].filter(Boolean).join(" ") || estimation.bidTrail}`
     : "";
   handEl.setAttribute(
@@ -447,12 +615,25 @@ function renderCenter() {
   } else if (game.phase === "playing" && game.trickClosed) {
     banner.textContent = `${SEATS[game.lastTrick.winner]} wins trick ${game.tricks[0] + game.tricks[1]}`;
   } else if (game.phase === "playing") {
-    if (game.currentPlayer === SOUTH) {
-      banner.textContent = southAutoPlay
-        ? "South plays automatically"
-        : game.trick.length === 0 ? "Your lead" : `Your turn${game.trick.length ? ` · ${DENOMINATIONS[cardSuit(game.trick[0].card)]} led` : ""}`;
-    } else if (game.userControls(game.currentPlayer)) {
-      banner.textContent = southAutoPlay ? "North dummy · auto-play" : "North dummy · your move";
+    if (game.userControls(game.currentPlayer)) {
+      const activeSeat = game.currentPlayer;
+      const isDummyTurn = activeSeat === game.dummy;
+      const seatName = SEATS[activeSeat];
+      if (southAutoPlay) {
+        banner.textContent = isDummyTurn
+          ? `${seatName} dummy · auto-play`
+          : `${seatName} plays automatically`;
+      } else if (isDummyTurn) {
+        banner.textContent = `${seatName} dummy · your move`;
+      } else if (activeSeat === NORTH) {
+        banner.textContent = game.trick.length === 0
+          ? "North (you) leads"
+          : `North (you) to play · ${DENOMINATIONS[cardSuit(game.trick[0].card)]} led`;
+      } else {
+        banner.textContent = game.trick.length === 0
+          ? "Your lead"
+          : `Your turn · ${DENOMINATIONS[cardSuit(game.trick[0].card)]} led`;
+      }
     } else {
       banner.textContent = `${SEATS[game.currentPlayer]} to play`;
     }
@@ -471,7 +652,6 @@ function renderHands() {
 
   renderSeat(SOUTH, "seat-south");
 
-  const legal = new Set(game.legalCards(SOUTH));
   const hint = $("#hand-hint");
   if (!booted) {
     hint.textContent = "Your cards will appear when the deal is ready.";
@@ -483,19 +663,27 @@ function renderHands() {
       : "Evaluate the hands while the bots complete the auction.";
   } else if (game.phase === "playing" && game.trickClosed) {
     hint.textContent = `${SEATS[game.lastTrick.winner]} won the trick.`;
-  } else if (game.phase === "playing" && game.currentPlayer === SOUTH) {
+  } else if (game.phase === "playing" && game.userControls(game.currentPlayer)) {
+    const activeSeat = game.currentPlayer;
+    const seatName = SEATS[activeSeat];
+    const isDummyTurn = activeSeat === game.dummy;
     if (southAutoPlay) {
-      hint.textContent = "South is playing automatically. Turn off auto-play to take over.";
+      hint.textContent = `${seatName}${isDummyTurn ? " dummy" : ""} is playing automatically. Turn off auto-play to take over.`;
       return;
     }
+    const legal = new Set(game.legalCards(activeSeat));
     const leadSuit = game.trick.length ? cardSuit(game.trick[0].card) : null;
-    hint.textContent = leadSuit !== null && legal.size < game.hands[SOUTH].length
-      ? `Follow ${DENOMINATIONS[leadSuit].toLowerCase()} — select a highlighted card in South's hand.`
-      : "Select any highlighted card in South's hand to play.";
-  } else if (game.phase === "playing" && game.userControls(game.currentPlayer)) {
-    hint.textContent = southAutoPlay
-      ? "North dummy is playing automatically. Turn off auto-play to take over."
-      : "You are playing North's dummy hand. Select a highlighted card in North's hand.";
+    if (leadSuit !== null && legal.size < game.hands[activeSeat].length) {
+      hint.textContent = isDummyTurn
+        ? `Follow ${DENOMINATIONS[leadSuit].toLowerCase()} — select a highlighted card in ${seatName}'s dummy hand.`
+        : `Follow ${DENOMINATIONS[leadSuit].toLowerCase()} — select a highlighted card in ${seatName}'s hand.`;
+    } else if (isDummyTurn) {
+      hint.textContent = `You are playing ${seatName}'s dummy hand. Select a highlighted card in ${seatName}'s hand.`;
+    } else if (activeSeat === NORTH) {
+      hint.textContent = "North declared — you are playing North's hand. Select a highlighted card in North's hand.";
+    } else {
+      hint.textContent = "Select any highlighted card in South's hand to play.";
+    }
   } else if (game.phase === "playing") {
     hint.textContent = `${SEATS[game.currentPlayer]} is choosing a card.`;
   } else if (game.phase === "complete") {
@@ -512,8 +700,18 @@ function renderAutoPlay() {
   button.disabled = false;
   button.textContent = southAutoPlay ? "Stop auto-play" : "Auto play South";
   button.title = southAutoPlay
-    ? "Return South (and North dummy when declaring) to manual control"
-    : "Let your local bot bid and play South (and North dummy when declaring) automatically";
+    ? "Return your side (including declarer and dummy when N/S declares) to manual control"
+    : "Let your local bot bid and play your side (both North and South when N/S declares) automatically";
+
+  const hintBtn = $("#toggle-bot-hints");
+  if (hintBtn) {
+    hintBtn.classList.toggle("is-active", showBotHints);
+    hintBtn.setAttribute("aria-pressed", String(showBotHints));
+    hintBtn.textContent = showBotHints ? "Bot hints on" : "Bot hints";
+    hintBtn.title = showBotHints
+      ? "Hide bot bid and card suggestions during your turn"
+      : "Highlight the bot's suggested bid or card with an explanation on your turn";
+  }
 
   const showBtn = $("#toggle-all-hands");
   if (showBtn) {
@@ -540,23 +738,86 @@ function renderBiddingControls() {
   $("#bid-preview").textContent = preview;
   $("#place-bid-label").textContent = preview;
 
+  const isHumanBidTurn = bidding && game.currentPlayer === SOUTH && !southAutoPlay && booted && !remotePausedError;
+  const activeBidSuggestion =
+    isHumanBidTurn &&
+    showBotHints &&
+    humanSuggestion.status === "ready" &&
+    humanSuggestion.phase === "bid" &&
+    humanSuggestion.action
+      ? humanSuggestion
+      : null;
+  const sugAction = activeBidSuggestion?.action || null;
+  const sugBidTip = activeBidSuggestion?.formatted
+    ? `Bot suggests ${activeBidSuggestion.formatted.label}: ${activeBidSuggestion.formatted.reason}`
+    : "";
+
   $$(".level-picker button").forEach((button) => {
-    const selected = Number(button.dataset.level) === selectedLevel;
+    const levelVal = Number(button.dataset.level);
+    const selected = levelVal === selectedLevel;
+    const suggested = sugAction?.type === "bid" && sugAction.level === levelVal;
     button.classList.toggle("is-selected", selected);
+    button.classList.toggle("is-suggested", suggested);
     button.setAttribute("aria-pressed", String(selected));
+    button.title = suggested ? sugBidTip : "";
     button.disabled = !bidding || game.currentPlayer !== SOUTH || southAutoPlay;
   });
   $$(".suit-picker button").forEach((button) => {
-    const selected = Number(button.dataset.denomination) === selectedDenomination;
+    const denomVal = Number(button.dataset.denomination);
+    const selected = denomVal === selectedDenomination;
+    const suggested = sugAction?.type === "bid" && sugAction.denomination === denomVal;
     button.classList.toggle("is-selected", selected);
+    button.classList.toggle("is-suggested", suggested);
     button.setAttribute("aria-pressed", String(selected));
+    button.title = suggested ? sugBidTip : "";
     button.disabled = !bidding || game.currentPlayer !== SOUTH || southAutoPlay;
   });
 
-  $("#place-bid").disabled = southAutoPlay || !game.canBid(selectedLevel, selectedDenomination);
-  $("#pass-bid").disabled = !(bidding && game.currentPlayer === SOUTH && !southAutoPlay);
-  $("#double-bid").disabled = southAutoPlay || !game.canDouble();
-  $("#redouble-bid").disabled = southAutoPlay || !game.canRedouble();
+  const placeBtn = $("#place-bid");
+  const passBtn = $("#pass-bid");
+  const doubleBtn = $("#double-bid");
+  const redoubleBtn = $("#redouble-bid");
+
+  placeBtn.disabled = southAutoPlay || !game.canBid(selectedLevel, selectedDenomination);
+  passBtn.disabled = !(bidding && game.currentPlayer === SOUTH && !southAutoPlay);
+  doubleBtn.disabled = southAutoPlay || !game.canDouble();
+  redoubleBtn.disabled = southAutoPlay || !game.canRedouble();
+
+  const placeSuggested =
+    sugAction?.type === "bid" &&
+    selectedLevel === sugAction.level &&
+    selectedDenomination === sugAction.denomination &&
+    !placeBtn.disabled;
+  const passSuggested = sugAction?.type === "pass" && !passBtn.disabled;
+  const doubleSuggested = sugAction?.type === "double" && !doubleBtn.disabled;
+  const redoubleSuggested = sugAction?.type === "redouble" && !redoubleBtn.disabled;
+
+  placeBtn.classList.toggle("is-suggested", placeSuggested);
+  passBtn.classList.toggle("is-suggested", passSuggested);
+  doubleBtn.classList.toggle("is-suggested", doubleSuggested);
+  redoubleBtn.classList.toggle("is-suggested", redoubleSuggested);
+  placeBtn.title = placeSuggested ? sugBidTip : "";
+  passBtn.title = passSuggested ? sugBidTip : "";
+  doubleBtn.title = doubleSuggested ? sugBidTip : "";
+  redoubleBtn.title = redoubleSuggested ? sugBidTip : "";
+
+  const inlineHint = $("#bid-suggestion-inline");
+  if (inlineHint) {
+    if (isHumanBidTurn && showBotHints && humanSuggestion.status === "loading" && humanSuggestion.phase === "bid") {
+      inlineHint.hidden = false;
+      inlineHint.classList.add("is-loading");
+      inlineHint.innerHTML = `<span class="bsi-kicker">Bot suggestion</span><span class="bsi-text">Evaluating your hand…</span>`;
+    } else if (activeBidSuggestion?.formatted) {
+      const f = activeBidSuggestion.formatted;
+      inlineHint.hidden = false;
+      inlineHint.classList.remove("is-loading");
+      inlineHint.innerHTML = `<div class="bsi-row"><div class="bsi-row-main"><span class="bsi-kicker">Suggested</span><strong class="bsi-call${f.isRed ? " is-red" : ""}">${escapeHTML(f.label)}</strong>${f.alert ? '<span class="bsi-meta">· Alert</span>' : ""}</div><button type="button" class="text-button bsi-apply">${escapeHTML(f.actionLabel)}</button></div><p class="bsi-text">${escapeHTML(f.reason)}</p>`;
+    } else {
+      inlineHint.hidden = true;
+      inlineHint.classList.remove("is-loading");
+      inlineHint.innerHTML = "";
+    }
+  }
 
   const note = $("#control-note");
   if (remotePausedError && game.phase === "bidding") {
@@ -581,10 +842,14 @@ function renderBiddingControls() {
     $("#leader-value").textContent = SEATS[game.leader];
     $("#play-control-note").textContent = southAutoPlay
       ? game.userIsDeclarer
-        ? "Auto-play is active for South and the North dummy."
+        ? game.declarer === NORTH
+          ? "Auto-play is active for North (declarer) and South (dummy)."
+          : "Auto-play is active for South (declarer) and North (dummy)."
         : "Auto-play is active for all four seats."
       : game.userIsDeclarer
-        ? "Your side declared. You control South and the North dummy."
+        ? game.declarer === NORTH
+          ? "North declared. You play North and control South as dummy."
+          : "Your side declared. You control South and the North dummy."
         : "The opponents declared. Play South; North and both opponents are automated.";
   }
 }
@@ -594,6 +859,9 @@ function knownAuditSeats() {
     return [NORTH, EAST, SOUTH, WEST];
   }
   const seats = [SOUTH];
+  if (game.phase === "playing" && game.userIsDeclarer && !seats.includes(NORTH)) {
+    seats.push(NORTH);
+  }
   if (game.phase === "playing" && game.dummy !== null) {
     const dummyRevealed = game.trickHistory.length > 0 || game.trick.length > 0 || game.userIsDeclarer;
     if (dummyRevealed && !seats.includes(game.dummy)) {
@@ -1186,6 +1454,7 @@ function applyHybridControls() {
   });
   syncHybridControls();
   renderEngine();
+  if (booted) refreshHumanSuggestion({ force: true });
 }
 
 function renderBiddingSystemControls() {
@@ -1229,6 +1498,7 @@ function setBiddingSystem(system) {
   saveBiddingSystem(bot.biddingSystem);
   renderBiddingSystemControls();
   renderEngine();
+  if (booted) refreshHumanSuggestion({ force: true });
 }
 
 function populateSystemSelect(selectEl, wrapEl, optionsList, currentValue) {
@@ -1572,7 +1842,88 @@ function renderPostmortemPanel() {
       <div><span>Bid / Play IMP</span><strong>${escapeHTML(fmtImp(report.bidding?.biddingImpVsParDeclarer ?? 0))} / ${escapeHTML(fmtImp(report.play?.playImpDiffDeclarer ?? 0))}</strong></div>
     </div>
     ${mistakesHtml}
+    <div class="result-postmortem-export">
+      <span class="pm-export-hint">Export analysis for improvement review</span>
+      <div class="pm-export-buttons">
+        <button class="button button-ghost pm-export-btn" id="copy-postmortem-text" type="button">Copy text</button>
+        <button class="button button-secondary pm-export-btn" id="download-postmortem-text" type="button">Export .txt</button>
+      </div>
+    </div>
   `;
+}
+
+function buildCurrentPostmortemText() {
+  if (postmortemState.status !== "ready" || !postmortemState.report || postmortemState.dealNumber !== game.dealNumber) {
+    return "";
+  }
+  const audit = auditAuctionExplanations(game.auctionLog, game.initialHands, [NORTH, EAST, SOUTH, WEST]);
+  const biddingSystemLabel = bot.biddingSystem === "ben_hybrid" ? "BEN / Hybrid" : "Brill JPS Diff";
+  const opponentModeLabel = remoteBot.mode === "remote"
+    ? `Remote (${remoteBot.capabilities?.engine || remoteBot.baseUrl || "Seat API"})`
+    : "Local Bot";
+  return formatPostmortemText({
+    report: postmortemState.report,
+    game,
+    audit,
+    biddingSystemLabel,
+    opponentModeLabel,
+  });
+}
+
+function flashExportButton(buttonEl, doneLabel, originalLabel) {
+  if (!buttonEl) return;
+  buttonEl.textContent = doneLabel;
+  buttonEl.classList.add("is-done");
+  window.setTimeout(() => {
+    if (!buttonEl.isConnected) return;
+    buttonEl.textContent = originalLabel;
+    buttonEl.classList.remove("is-done");
+  }, 2000);
+}
+
+async function copyPostmortemText(buttonEl) {
+  const text = buildCurrentPostmortemText();
+  if (!text) return;
+  let copied = false;
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      copied = true;
+    }
+  } catch {
+    copied = false;
+  }
+  if (!copied) {
+    const area = document.createElement("textarea");
+    area.value = text;
+    area.setAttribute("readonly", "");
+    area.className = "sr-only-clipboard";
+    document.body.appendChild(area);
+    area.select();
+    try {
+      copied = document.execCommand("copy");
+    } catch {
+      copied = false;
+    }
+    area.remove();
+  }
+  flashExportButton(buttonEl, copied ? "Copied!" : "Copy failed", "Copy text");
+}
+
+function downloadPostmortemText(buttonEl) {
+  const text = buildCurrentPostmortemText();
+  if (!text) return;
+  const dealStr = String(game.dealNumber ?? 1).padStart(2, "0");
+  const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `bridge-deal-${dealStr}-postmortem.txt`;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  flashExportButton(buttonEl, "Exported!", "Export .txt");
 }
 
 async function runDealPostmortem() {
@@ -1617,12 +1968,306 @@ async function runDealPostmortem() {
   }
 }
 
+function humanTurnInfo() {
+  if (!booted || southAutoPlay || remotePausedError) return null;
+  if (game.phase === "bidding" && game.currentPlayer === SOUTH) {
+    return { phase: "bid", seat: SOUTH };
+  }
+  if (game.phase === "playing" && !game.trickClosed && game.userControls(game.currentPlayer)) {
+    return { phase: "play", seat: game.currentPlayer };
+  }
+  return null;
+}
+
+function humanTurnStateKey(info = humanTurnInfo()) {
+  if (!info) return null;
+  return [
+    `d:${game.dealNumber}`,
+    `p:${info.phase}`,
+    `s:${info.seat}`,
+    `a:${game.auctionLog.length}`,
+    `th:${game.trickHistory.length}`,
+    `t:${game.trick.length}`,
+    `sys:${bot.biddingSystem}`,
+    `tdsl:${bot.tdslStatus}`,
+    `st:${bot.status}`,
+    `hyb:${bot.hybridOptions.enabled ? 1 : 0}`,
+  ].join("|");
+}
+
+function clearHumanSuggestion() {
+  suggestionToken += 1;
+  humanSuggestion = {
+    key: null,
+    status: "idle",
+    phase: null,
+    seat: null,
+    action: null,
+    card: null,
+    decision: null,
+    formatted: null,
+    error: null,
+  };
+}
+
+function buildHumanBidContext(seat) {
+  const highest = game.highestBid;
+  return {
+    cards: [...game.hands[seat]],
+    seat,
+    dealer: game.dealer,
+    vulnerability: game.vulnerability,
+    dealNumber: game.dealNumber,
+    auctionLog: game.auctionLog,
+    legalBidIds: legalBidIds(),
+    currentLevel: highest?.level || 0,
+    currentDenomination: highest?.denomination ?? -1,
+    doubled: game.doubled,
+    currentBidder: highest?.seat ?? -1,
+    partnerBid: highest ? seat % 2 === highest.seat % 2 : false,
+    initialHands: game.initialHands.map((hand) => [...hand]),
+  };
+}
+
+function buildHumanPlayContext(seat) {
+  const legal = game.legalCards(seat);
+  return {
+    cards: [...game.hands[seat]],
+    legalCards: legal,
+    seat,
+    dealer: game.dealer,
+    vulnerability: game.vulnerability,
+    dealNumber: game.dealNumber,
+    auctionLog: game.auctionLog,
+    contract: { ...game.contract },
+    doubled: game.doubled,
+    declarer: game.declarer,
+    dummy: game.dummy,
+    trick: game.trick.map((play) => ({ ...play })),
+    trickHistory: game.trickHistory.map((completed) => ({
+      ...completed,
+      cards: completed.cards.map((play) => ({ ...play })),
+    })),
+    initialHands: game.initialHands.map((hand) => [...hand]),
+    denomination: game.contract.denomination,
+    winner: currentTrickWinner(),
+    activeDeal: game.preset || null,
+  };
+}
+
+async function refreshHumanSuggestion({ force = false } = {}) {
+  const info = humanTurnInfo();
+  if (!showBotHints || !info) {
+    if (humanSuggestion.status !== "idle") {
+      clearHumanSuggestion();
+      renderSuggestionBar();
+      renderSeat(NORTH, "seat-north");
+      renderSeat(SOUTH, "seat-south");
+      renderBiddingControls();
+    }
+    return;
+  }
+
+  const key = humanTurnStateKey(info);
+  if (!force && humanSuggestion.key === key && (humanSuggestion.status === "loading" || humanSuggestion.status === "ready")) {
+    return;
+  }
+
+  const token = ++suggestionToken;
+  const keepPreviousWhileUpgrading =
+    humanSuggestion.status === "ready" &&
+    humanSuggestion.phase === info.phase &&
+    humanSuggestion.seat === info.seat &&
+    humanSuggestion.key?.startsWith(`d:${game.dealNumber}|p:${info.phase}|s:${info.seat}|a:${game.auctionLog.length}|th:${game.trickHistory.length}|t:${game.trick.length}|`);
+
+  if (!keepPreviousWhileUpgrading) {
+    humanSuggestion = {
+      key,
+      status: "loading",
+      phase: info.phase,
+      seat: info.seat,
+      action: null,
+      card: null,
+      decision: null,
+      formatted: null,
+      error: null,
+    };
+    renderSuggestionBar();
+    renderBiddingControls();
+  } else {
+    humanSuggestion = { ...humanSuggestion, key };
+  }
+
+  try {
+    if (info.phase === "bid") {
+      const bidContext = buildHumanBidContext(info.seat);
+      const result = await bot.suggestBid(bidContext);
+      if (token !== suggestionToken) return;
+      if (!isLegalBidAction(result?.action, info.seat)) {
+        result.action = { type: "pass" };
+      }
+      const formatted = formatBidSuggestion(result, bidContext);
+      humanSuggestion = {
+        key,
+        status: "ready",
+        phase: "bid",
+        seat: info.seat,
+        action: result.action,
+        card: null,
+        decision: result.decision,
+        formatted,
+        error: null,
+      };
+      renderSuggestionBar();
+      renderBiddingControls();
+    } else {
+      const playContext = buildHumanPlayContext(info.seat);
+      const result = await bot.suggestPlay(playContext);
+      if (token !== suggestionToken) return;
+      const legal = game.legalCards(info.seat);
+      if (!legal.includes(result?.card)) {
+        result.card = legal[0];
+      }
+      const formatted = formatPlaySuggestion(result, playContext);
+      humanSuggestion = {
+        key,
+        status: "ready",
+        phase: "play",
+        seat: info.seat,
+        action: null,
+        card: result.card,
+        decision: result.decision,
+        formatted,
+        error: null,
+      };
+      renderSuggestionBar();
+      renderSeat(info.seat, info.seat === NORTH ? "seat-north" : "seat-south");
+    }
+  } catch (error) {
+    if (token !== suggestionToken) return;
+    humanSuggestion = {
+      key,
+      status: "error",
+      phase: info.phase,
+      seat: info.seat,
+      action: null,
+      card: null,
+      decision: null,
+      formatted: null,
+      error: error?.message || "Could not evaluate suggestion.",
+    };
+    renderSuggestionBar();
+    renderBiddingControls();
+  }
+}
+
+function applyHumanSuggestion() {
+  if (!showBotHints || humanSuggestion.status !== "ready") return;
+  if (humanSuggestion.phase === "bid" && humanSuggestion.action) {
+    const action = humanSuggestion.action;
+    if (action.type === "bid") {
+      selectedLevel = action.level;
+      selectedDenomination = action.denomination;
+    }
+    userBid(action);
+  } else if (humanSuggestion.phase === "play" && humanSuggestion.card != null && humanSuggestion.seat != null) {
+    userPlay(humanSuggestion.card, humanSuggestion.seat);
+  }
+}
+
+function renderSuggestionBar() {
+  const bar = $("#suggestion-bar");
+  if (!bar) return;
+
+  const info = humanTurnInfo();
+  if (!showBotHints || !info || humanSuggestion.status === "idle") {
+    bar.hidden = true;
+    bar.classList.remove("is-loading", "is-ready", "is-error");
+    return;
+  }
+
+  const kickerEl = $("#suggestion-kicker");
+  const callEl = $("#suggestion-call");
+  const metaEl = $("#suggestion-meta");
+  const reasonEl = $("#suggestion-reason");
+  const altsEl = $("#suggestion-alts");
+  const applyBtn = $("#suggestion-apply");
+
+  bar.hidden = false;
+  bar.classList.toggle("is-loading", humanSuggestion.status === "loading");
+  bar.classList.toggle("is-ready", humanSuggestion.status === "ready");
+  bar.classList.toggle("is-error", humanSuggestion.status === "error");
+
+  if (humanSuggestion.status === "loading") {
+    let kickerText = "Bot suggestion";
+    if (info.phase === "play" && game.userIsDeclarer) {
+      if (info.seat === game.dummy) {
+        kickerText = `Bot suggestion · ${SEATS[info.seat]} dummy`;
+      } else if (info.seat === NORTH) {
+        kickerText = "Bot suggestion · North (declarer)";
+      }
+    }
+    kickerEl.textContent = kickerText;
+    callEl.textContent = "Evaluating…";
+    callEl.classList.remove("is-red");
+    metaEl.textContent = info.phase === "bid" ? "Checking auction" : "Analyzing play";
+    reasonEl.textContent = info.phase === "bid"
+      ? "Checking bidding system rules and hand strength for your call."
+      : "Evaluating legal plays with the local bridge engine.";
+    altsEl.hidden = true;
+    altsEl.innerHTML = "";
+    applyBtn.hidden = true;
+    return;
+  }
+
+  if (humanSuggestion.status === "error" || !humanSuggestion.formatted) {
+    kickerEl.textContent = "Bot suggestion";
+    callEl.textContent = "Unavailable";
+    callEl.classList.remove("is-red");
+    metaEl.textContent = "";
+    reasonEl.textContent = humanSuggestion.error || "Could not compute a recommendation for this turn.";
+    altsEl.hidden = true;
+    altsEl.innerHTML = "";
+    applyBtn.hidden = true;
+    return;
+  }
+
+  const f = humanSuggestion.formatted;
+  kickerEl.textContent = f.phase === "play" && f.seatLabel && f.seatLabel !== "South"
+    ? `Bot suggests · ${f.seatLabel}`
+    : "Bot suggests";
+  callEl.textContent = f.label;
+  callEl.classList.toggle("is-red", Boolean(f.isRed));
+
+  const metaParts = [f.engineTag];
+  if (f.alert) metaParts.push("Alert");
+  metaEl.textContent = metaParts.filter(Boolean).join(" · ");
+
+  reasonEl.textContent = f.reason;
+
+  if (f.alternatives?.length) {
+    const altHtml = f.alternatives
+      .map((alt) => `<span class="suggestion-alt${alt.isRed ? " is-red" : ""}"><strong>${escapeHTML(alt.label)}</strong>${alt.metric ? ` (${escapeHTML(alt.metric)})` : ""}</span>`)
+      .join('<span class="suggestion-alt-sep" aria-hidden="true">·</span>');
+    altsEl.innerHTML = `<span class="suggestion-alts-label">Also considered:</span> ${altHtml}`;
+    altsEl.hidden = false;
+  } else {
+    altsEl.hidden = true;
+    altsEl.innerHTML = "";
+  }
+
+  applyBtn.hidden = false;
+  applyBtn.textContent = f.actionLabel;
+  applyBtn.title = `Immediately ${f.actionLabel.toLowerCase()}`;
+}
+
 function render() {
   renderSeat(NORTH, "seat-north");
   renderSeat(EAST, "seat-east");
   renderSeat(WEST, "seat-west");
   renderCenter();
   renderTableCorners();
+  renderSuggestionBar();
   renderDealCoaching();
   renderHands();
   renderAutoPlay();
@@ -1702,6 +2347,7 @@ async function drive(token) {
       if (game.currentPlayer === SOUTH && !southAutoPlay) {
         thinkingSeat = null;
         render();
+        refreshHumanSuggestion();
         return;
       }
       thinkingSeat = game.currentPlayer;
@@ -1801,6 +2447,7 @@ async function drive(token) {
       if (game.userControls(game.currentPlayer) && !southAutoPlay) {
         thinkingSeat = null;
         render();
+        refreshHumanSuggestion();
         return;
       }
 
@@ -1913,6 +2560,7 @@ function resetDealUiState() {
   selectedLevel = 1;
   selectedDenomination = 0;
   thinkingSeat = null;
+  clearHumanSuggestion();
   playEvents = [];
   latestTechniqueNote = null;
   scoredDeal = null;
@@ -1974,6 +2622,7 @@ function setSouthAutoPlay(enabled) {
       (game.phase === "playing" && game.userControls(thinkingSeat)));
 
   if (enabled && waitingOnUserSeat) {
+    clearHumanSuggestion();
     driveToken += 1;
     render();
     drive(driveToken);
@@ -1985,14 +2634,18 @@ function setSouthAutoPlay(enabled) {
     driveToken += 1;
     thinkingSeat = null;
     render();
+    refreshHumanSuggestion();
     return;
   }
 
+  if (enabled) clearHumanSuggestion();
   render();
+  if (!enabled) refreshHumanSuggestion();
 }
 
 function userBid(action) {
   if (southAutoPlay || !game.bid(action)) return;
+  clearHumanSuggestion();
   thinkingSeat = null;
   render();
   drive(driveToken);
@@ -2000,6 +2653,7 @@ function userBid(action) {
 
 function userPlay(cardId, seat) {
   if (southAutoPlay || !game.play(cardId, seat)) return;
+  clearHumanSuggestion();
   addPlayEvent(seat, cardId);
   addTrickEvent();
   thinkingSeat = null;
@@ -2014,6 +2668,17 @@ function bindEvents() {
   $("#technique-watch-bot").addEventListener("click", () => setSouthAutoPlay(!southAutoPlay));
   $("#result-select-deal").addEventListener("click", openDealsDialog);
   $("#run-postmortem")?.addEventListener("click", runDealPostmortem);
+  $("#result-postmortem")?.addEventListener("click", (event) => {
+    const copyBtn = event.target.closest("#copy-postmortem-text");
+    if (copyBtn) {
+      copyPostmortemText(copyBtn);
+      return;
+    }
+    const downloadBtn = event.target.closest("#download-postmortem-text");
+    if (downloadBtn) {
+      downloadPostmortemText(downloadBtn);
+    }
+  });
   $("#open-result-review")?.addEventListener("click", () => {
     if (game.phase === "complete") {
       updateResultDialog();
@@ -2034,6 +2699,21 @@ function bindEvents() {
     }
   });
   $("#auto-play-south").addEventListener("click", () => setSouthAutoPlay(!southAutoPlay));
+  $("#toggle-bot-hints")?.addEventListener("click", () => {
+    showBotHints = !showBotHints;
+    saveBotHints(showBotHints);
+    if (!showBotHints) {
+      clearHumanSuggestion();
+      render();
+    } else {
+      render();
+      refreshHumanSuggestion({ force: true });
+    }
+  });
+  $("#suggestion-apply")?.addEventListener("click", applyHumanSuggestion);
+  $("#bid-suggestion-inline")?.addEventListener("click", (event) => {
+    if (event.target.closest(".bsi-apply")) applyHumanSuggestion();
+  });
   $("#toggle-all-hands").addEventListener("click", () => {
     showAllHands = !showAllHands;
     saveShowAllHands(showAllHands);
@@ -2170,5 +2850,5 @@ async function boot() {
   newDeal();
 }
 
-window.__bridgeRoom = { game, bot, remoteBot, sessionScore };
+window.__bridgeRoom = { game, bot, remoteBot, sessionScore, getSuggestion: () => humanSuggestion };
 boot();

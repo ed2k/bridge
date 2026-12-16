@@ -178,7 +178,8 @@ export class HybridSearchClient {
       };
       worker.onerror = (event) => {
         if (this.worker !== worker) return;
-        const error = new Error(event.message || "Hybrid worker failed.");
+        event?.preventDefault?.();
+        const error = new Error(event?.message || "Hybrid worker failed.");
         if (!settled) {
           settled = true;
           finish();

@@ -281,11 +281,13 @@ export class BridgeGame {
   userControls(seat) {
     if (seat === SOUTH) return true;
     if (this.phase !== "playing") return false;
-    return this.userIsDeclarer && seat === this.dummy;
+    return this.userIsDeclarer && (seat === this.declarer || seat === this.dummy);
   }
 
   userControlledHands() {
-    if (this.phase === "playing" && this.userIsDeclarer) return [SOUTH, NORTH];
+    if (this.phase === "playing" && this.userIsDeclarer) {
+      return this.declarer === NORTH ? [NORTH, SOUTH] : [SOUTH, NORTH];
+    }
     return [SOUTH];
   }
 
