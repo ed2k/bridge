@@ -210,6 +210,55 @@ export function parseHandText(raw) {
   return { ok: true, cards, error: "" };
 }
 
+export function formatDealPbn(hands = [], firstSeat = NORTH) {
+  if (!Array.isArray(hands) || hands.length !== 4) return "";
+  const parts = [];
+  for (let i = 0; i < 4; i += 1) {
+    const seat = (firstSeat + i) % 4;
+    parts.push(formatHandPbn(hands[seat] || []));
+  }
+  return `${SEAT_LETTERS[firstSeat]}:${parts.join(" ")}`;
+}
+
+export function extractPbnMetadata(raw) {
+  const text = String(raw || "");
+  let dealer = null;
+  let vulnerability = null;
+
+  const dealerMatch = text.match(/\[Dealer\s+"([NESW])"\]/i);
+  if (dealerMatch) {
+    dealer = SEAT_CHAR_TO_IDX[dealerMatch[1].toUpperCase()] ?? null;
+  }
+
+  const vulMatch = text.match(/\[Vulnerable\s+"([^"]+)"\]/i);
+  if (vulMatch) {
+    const v = vulMatch[1].trim().toUpperCase();
+    if (v === "NONE" || v === "-" || v === "LOVE") vulnerability = "None";
+    else if (v === "NS" || v === "N-S" || v === "N/S") vulnerability = "NS";
+    else if (v === "EW" || v === "E-W" || v === "E/W") vulnerability = "EW";
+    else if (v === "ALL" || v === "BOTH") vulnerability = "Both";
+  }
+
+  return { dealer, vulnerability };
+}
+
+function normalizeDealSourceText(raw) {
+  let text = String(raw || "").trim();
+  const dealTag = text.match(/\[Deal\s+"([^"]+)"\]/i);
+  if (dealTag) {
+    text = dealTag[1].trim();
+  }
+  // Strip optional surrounding quotes (e.g. copied from PBN or chat)
+  if (
+    (text.startsWith('"') && text.endsWith('"')) ||
+    (text.startsWith("'") && text.endsWith("'")) ||
+    (text.startsWith("“") && text.endsWith("”"))
+  ) {
+    text = text.slice(1, -1).trim();
+  }
+  return text;
+}
+
 /**
  * Parses either a single 13-card hand OR a full 4-hand PBN deal
  * (e.g. "N:AK.QJ... T9... ... ..." or "N:... E:... S:... W:...").
@@ -217,7 +266,7 @@ export function parseHandText(raw) {
  * blind-info sampling while `actualHands` is returned solely for optional post-hoc DD check.
  */
 export function parseDealInput(raw, ownSeat = SOUTH) {
-  const text = String(raw || "").trim();
+  const text = normalizeDealSourceText(raw);
   if (!text) {
     return { ok: false, mode: "single", ownCards: [], actualHands: null, error: "Enter your 13-card hand or paste a PBN deal." };
   }

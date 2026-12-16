@@ -7,8 +7,8 @@
     <meta name="description" content="Play contract bridge against BEN-powered neural bots running privately in your browser with WebAssembly." />
     <title>Bridge Room — Play Against WASM Bots</title>
     <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg" />
-    <link rel="stylesheet" href="./styles.css?v=19" />
-    <script type="module" src="./app.js?v=17"></script>
+    <link rel="stylesheet" href="./styles.css?v=20" />
+    <script type="module" src="./app.js?v=18"></script>
   </head>
   <body>
     <div class="app-shell">
@@ -38,8 +38,7 @@
             <span id="engine-label">Loading bot</span>
           </div>
           <button class="button button-secondary" id="open-odds-calc" type="button">Level odds</button>
-          <button class="button button-secondary" id="select-deal" type="button">Select deal</button>
-          <button class="button button-quiet" id="new-deal" type="button">New deal</button>
+          <button class="button button-primary" id="select-deal" type="button">Select deal</button>
         </div>
       </header>
 
@@ -448,26 +447,131 @@
       </div>
     </dialog>
 
-    <dialog class="modal deals-modal" id="deals-dialog">
+    <dialog class="modal deals-modal" id="deals-dialog" aria-labelledby="deals-dialog-title">
       <div class="modal-heading">
         <div>
-          <span class="eyebrow">Practice library</span>
-          <h2>Select a deal</h2>
+          <span class="eyebrow">Deal setup</span>
+          <h2 id="deals-dialog-title">Select a deal</h2>
         </div>
         <button class="icon-button" type="button" data-close-dialog="deals-dialog" aria-label="Close deal selector">×</button>
       </div>
-      <p class="deals-intro">Deal a fresh random hand or choose a specialized technique scenario. On specialized deals, the bot outputs live technique explanations as it plays.</p>
-      <div class="deal-option deal-option-random">
-        <div class="deal-option-copy">
-          <div class="deal-option-meta">Standard table · Full auction · 52-card shuffle</div>
-          <h3>Random new deal</h3>
-          <p>Fresh randomly shuffled cards with standard bidding and full Hybrid DDS/PIMC play.</p>
-        </div>
-        <div class="deal-option-actions">
-          <button class="button button-primary" id="deal-random-play" type="button">Deal random</button>
-        </div>
+
+      <div class="deals-tabs" role="tablist" aria-label="Deal source">
+        <button
+          class="deals-tab is-active"
+          id="deals-tab-new"
+          type="button"
+          role="tab"
+          data-deal-tab="new"
+          aria-selected="true"
+          aria-controls="deals-panel-new"
+        >New deal</button>
+        <button
+          class="deals-tab"
+          id="deals-tab-choose"
+          type="button"
+          role="tab"
+          data-deal-tab="choose"
+          aria-selected="false"
+          aria-controls="deals-panel-choose"
+        >Choose deal</button>
+        <button
+          class="deals-tab"
+          id="deals-tab-input"
+          type="button"
+          role="tab"
+          data-deal-tab="input"
+          aria-selected="false"
+          aria-controls="deals-panel-input"
+        >Input deal</button>
       </div>
-      <div class="deals-list" id="specialized-deals-list"></div>
+
+      <section class="deals-panel" id="deals-panel-new" role="tabpanel" aria-labelledby="deals-tab-new">
+        <p class="deals-intro">Deal a fresh 52-card shuffle for the next board, or set a specific dealer and vulnerability before dealing.</p>
+        <div class="deal-setup-grid">
+          <label class="deal-select-field">
+            <span>Dealer</span>
+            <select id="new-deal-dealer">
+              <option value="auto" selected>Auto (next seat)</option>
+              <option value="0">North</option>
+              <option value="1">East</option>
+              <option value="2">South</option>
+              <option value="3">West</option>
+            </select>
+          </label>
+          <label class="deal-select-field">
+            <span>Vulnerability</span>
+            <select id="new-deal-vul">
+              <option value="auto" selected>Auto (by board)</option>
+              <option value="None">None</option>
+              <option value="NS">N/S</option>
+              <option value="EW">E/W</option>
+              <option value="Both">Both</option>
+            </select>
+          </label>
+        </div>
+        <div class="deal-option deal-option-random">
+          <div class="deal-option-copy">
+            <div class="deal-option-meta">Standard table · Full auction · 52-card shuffle</div>
+            <h3>Random new deal</h3>
+            <p>Fresh randomly shuffled cards with standard bidding and full Hybrid DDS/PIMC play.</p>
+          </div>
+          <div class="deal-option-actions">
+            <button class="button button-primary" id="deal-random-play" type="button">Deal random</button>
+            <button class="button button-secondary" id="deal-random-watch" type="button">Watch bots</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="deals-panel" id="deals-panel-choose" role="tabpanel" aria-labelledby="deals-tab-choose" hidden>
+        <p class="deals-intro">Choose a specialized technique scenario. On specialized deals, the bot outputs live technique explanations as it plays.</p>
+        <div class="deals-list" id="specialized-deals-list"></div>
+      </section>
+
+      <section class="deals-panel" id="deals-panel-input" role="tabpanel" aria-labelledby="deals-tab-input" hidden>
+        <p class="deals-intro">Paste a 4-hand PBN deal (for example <code>N:♠.♥.♦.♣ …</code>) or enter a single 13-card South hand to shuffle the remaining 39 cards randomly.</p>
+        <div class="deal-input-head">
+          <label for="custom-deal-input">Deal string</label>
+          <div class="deal-input-links">
+            <button class="text-button" id="custom-deal-load-table" type="button">Load current table</button>
+            <button class="text-button" id="custom-deal-clear" type="button">Clear</button>
+          </div>
+        </div>
+        <textarea
+          id="custom-deal-input"
+          class="deal-textarea"
+          rows="3"
+          autocomplete="off"
+          spellcheck="false"
+          placeholder="N:AQJ7.94.T8732.54 K6.AK862.9.KT986 98543.753.J64.QJ T2.QJT.AKQ5.A732"
+        ></textarea>
+        <div class="deal-setup-grid">
+          <label class="deal-select-field">
+            <span>Dealer</span>
+            <select id="custom-deal-dealer">
+              <option value="0" selected>North</option>
+              <option value="1">East</option>
+              <option value="2">South</option>
+              <option value="3">West</option>
+            </select>
+          </label>
+          <label class="deal-select-field">
+            <span>Vulnerability</span>
+            <select id="custom-deal-vul">
+              <option value="None" selected>None</option>
+              <option value="NS">N/S</option>
+              <option value="EW">E/W</option>
+              <option value="Both">Both</option>
+            </select>
+          </label>
+        </div>
+        <div class="deal-input-status" id="custom-deal-status" aria-live="polite"></div>
+        <div class="deal-input-preview" id="custom-deal-preview" hidden></div>
+        <div class="deal-input-actions">
+          <button class="button button-primary" id="custom-deal-play" type="button" disabled>Play deal</button>
+          <button class="button button-secondary" id="custom-deal-watch" type="button" disabled>Watch bots</button>
+        </div>
+      </section>
     </dialog>
 
     <dialog class="modal odds-modal" id="odds-dialog" aria-labelledby="odds-dialog-title">

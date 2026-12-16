@@ -16,6 +16,8 @@ import {
   handDescription,
   isSideVulnerable,
   rankLabel,
+  shuffleDeck,
+  sortHand,
 } from "./game.js";
 import { BridgeBot } from "./bot.js";
 import { DEFAULT_SEAT_API_URL, RemoteSeatBot, validateSeatApiBaseUrl } from "./seat-api.js";
@@ -24,7 +26,13 @@ import { auditAuctionExplanations } from "./explanation-audit.js";
 import { estimateSeatFromAuction } from "./bid-estimation.js";
 import { formatBidSuggestion, formatPlaySuggestion } from "./suggestion-explain.js";
 import { formatPostmortemText } from "./postmortem-export.js";
-import { initOddsCalculator } from "./odds-calculator.js";
+import {
+  extractPbnMetadata,
+  formatDealPbn,
+  handHcp,
+  initOddsCalculator,
+  parseDealInput,
+} from "./odds-calculator.js";
 import {
   SPECIALIZED_DEALS,
   getSpecializedDeal,
@@ -2575,11 +2583,183 @@ function resetDealUiState() {
   if ($("#deals-dialog")?.open) $("#deals-dialog").close();
 }
 
-function newDeal() {
+let activeDealsTab = "new";
+let parsedCustomDeal = null;
+
+function setDealsDialogTab(tabName = "new") {
+  const valid = ["new", "choose", "input"].includes(tabName) ? tabName : "new";
+  activeDealsTab = valid;
+  $$("[data-deal-tab]").forEach((btn) => {
+    const isActive = btn.dataset.dealTab === valid;
+    btn.classList.toggle("is-active", isActive);
+    btn.setAttribute("aria-selected", String(isActive));
+  });
+  ["new", "choose", "input"].forEach((name) => {
+    const panel = $(`#deals-panel-${name}`);
+    if (panel) panel.hidden = name !== valid;
+  });
+  if (valid === "input") {
+    updateCustomDealPreview();
+  }
+}
+
+function renderPreviewSeatHtml(seat, cards) {
+  const hcp = handHcp(cards);
+  const rows = [3, 2, 1, 0]
+    .map((suit) => {
+      const ranks = cards
+        .filter((c) => cardSuit(c) === suit)
+        .sort((a, b) => cardRank(b) - cardRank(a))
+        .map((c) => rankLabel(cardRank(c)))
+        .join("");
+      const isRed = RED_SUITS.has(suit);
+      return `<div class="deal-preview-suit-row">
+        <span class="deal-preview-suit-sym${isRed ? " is-red" : ""}" aria-hidden="true">${SUIT_SYMBOLS[suit]}</span>
+        <span class="deal-preview-suit-cards${ranks ? "" : " is-void"}">${ranks || "—"}</span>
+      </div>`;
+    })
+    .join("");
+  return `<div class="deal-preview-seat">
+    <div class="deal-preview-seat-head">
+      <strong>${SEATS[seat]}</strong>
+      <span>${hcp} HCP</span>
+    </div>
+    <div class="deal-preview-suits">${rows}</div>
+  </div>`;
+}
+
+function updateCustomDealPreview({ applyMeta = false } = {}) {
+  const inputEl = $("#custom-deal-input");
+  const statusEl = $("#custom-deal-status");
+  const previewEl = $("#custom-deal-preview");
+  const playBtn = $("#custom-deal-play");
+  const watchBtn = $("#custom-deal-watch");
+  if (!inputEl || !statusEl || !previewEl || !playBtn || !watchBtn) return;
+
+  const raw = inputEl.value.trim();
+  if (applyMeta && raw) {
+    const meta = extractPbnMetadata(raw);
+    if (meta.dealer !== null && $("#custom-deal-dealer")) {
+      $("#custom-deal-dealer").value = String(meta.dealer);
+    }
+    if (meta.vulnerability && $("#custom-deal-vul")) {
+      $("#custom-deal-vul").value = meta.vulnerability;
+    }
+  }
+
+  if (!raw) {
+    parsedCustomDeal = null;
+    statusEl.textContent = "";
+    statusEl.classList.remove("is-error", "is-ok");
+    previewEl.hidden = true;
+    previewEl.innerHTML = "";
+    playBtn.disabled = true;
+    watchBtn.disabled = true;
+    return;
+  }
+
+  const parsed = parseDealInput(raw, SOUTH);
+  if (!parsed.ok) {
+    parsedCustomDeal = null;
+    statusEl.textContent = parsed.error || "Invalid deal format.";
+    statusEl.classList.add("is-error");
+    statusEl.classList.remove("is-ok");
+    previewEl.hidden = true;
+    previewEl.innerHTML = "";
+    playBtn.disabled = true;
+    watchBtn.disabled = true;
+    return;
+  }
+
+  parsedCustomDeal = parsed;
+  statusEl.classList.remove("is-error");
+  statusEl.classList.add("is-ok");
+  playBtn.disabled = false;
+  watchBtn.disabled = false;
+  previewEl.hidden = false;
+
+  if (parsed.mode === "deal" && parsed.actualHands) {
+    statusEl.textContent = "Valid 4-hand deal · 52 unique cards ready.";
+    previewEl.classList.remove("is-single");
+    previewEl.innerHTML = [NORTH, EAST, SOUTH, WEST]
+      .map((seat) => renderPreviewSeatHtml(seat, parsed.actualHands[seat]))
+      .join("");
+  } else {
+    statusEl.textContent = "Valid 13-card South hand · North, East, and West will be dealt randomly.";
+    previewEl.classList.add("is-single");
+    previewEl.innerHTML = renderPreviewSeatHtml(SOUTH, parsed.ownCards);
+  }
+}
+
+function buildHandsFromCustomDeal(parsed) {
+  if (parsed.mode === "deal" && parsed.actualHands) {
+    return parsed.actualHands.map((hand) => sortHand([...hand]));
+  }
+  const southCards = sortHand([...parsed.ownCards]);
+  const used = new Set(southCards);
+  const remaining = shuffleDeck().filter((c) => !used.has(c));
+  return [
+    sortHand(remaining.slice(0, 13)),
+    sortHand(remaining.slice(13, 26)),
+    southCards,
+    sortHand(remaining.slice(26, 39)),
+  ];
+}
+
+function startCustomDealFromDialog({ watchBot = false } = {}) {
+  updateCustomDealPreview();
+  if (!parsedCustomDeal?.ok) return;
+  const dealerVal = Number($("#custom-deal-dealer")?.value ?? NORTH);
+  const dealer = Number.isInteger(dealerVal) && dealerVal >= 0 && dealerVal <= 3 ? dealerVal : NORTH;
+  const vulnerability = $("#custom-deal-vul")?.value || "None";
+  const hands = buildHandsFromCustomDeal(parsedCustomDeal);
+
   driveToken += 1;
   bot.cancel();
   remoteBot.cancel();
-  game.startDeal();
+  southAutoPlay = Boolean(watchBot);
+  game.startCustomDeal({ hands, dealer, vulnerability });
+  resetDealUiState();
+  render();
+  drive(driveToken);
+}
+
+function loadCurrentTableIntoCustomDeal() {
+  const inputEl = $("#custom-deal-input");
+  if (!inputEl || !game.initialHands) return;
+  inputEl.value = formatDealPbn(game.initialHands, NORTH);
+  if ($("#custom-deal-dealer")) {
+    $("#custom-deal-dealer").value = String(game.dealer ?? NORTH);
+  }
+  if ($("#custom-deal-vul")) {
+    $("#custom-deal-vul").value = game.vulnerability || "None";
+  }
+  updateCustomDealPreview();
+}
+
+function newDeal({ watchBot = null, useDialogOptions = false } = {}) {
+  let dealer = null;
+  let vulnerability = null;
+  if (useDialogOptions) {
+    const dealerRaw = $("#new-deal-dealer")?.value;
+    const vulRaw = $("#new-deal-vul")?.value;
+    if (dealerRaw && dealerRaw !== "auto") {
+      const parsedDealer = Number(dealerRaw);
+      if (Number.isInteger(parsedDealer) && parsedDealer >= 0 && parsedDealer <= 3) {
+        dealer = parsedDealer;
+      }
+    }
+    if (vulRaw && vulRaw !== "auto") {
+      vulnerability = vulRaw;
+    }
+  }
+  if (watchBot !== null) {
+    southAutoPlay = Boolean(watchBot);
+  }
+  driveToken += 1;
+  bot.cancel();
+  remoteBot.cancel();
+  game.startDeal(game.dealNumber + 1, { dealer, vulnerability });
   resetDealUiState();
   render();
   drive(driveToken);
@@ -2601,8 +2781,13 @@ function startSpecializedDeal(dealId, { watchBot = false } = {}) {
   drive(driveToken);
 }
 
-function openDealsDialog() {
+function openDealsDialog(initialTab = null) {
   renderSpecializedDealsDialog();
+  if (typeof initialTab === "string") {
+    setDealsDialogTab(initialTab);
+  } else {
+    setDealsDialogTab(activeDealsTab);
+  }
   if ($("#result-dialog").open) $("#result-dialog").close();
   $("#deals-dialog").showModal();
 }
@@ -2663,11 +2848,13 @@ function userPlay(cardId, seat) {
 }
 
 function bindEvents() {
-  $("#new-deal").addEventListener("click", newDeal);
-  $("#select-deal").addEventListener("click", openDealsDialog);
-  $("#technique-switch-deal").addEventListener("click", openDealsDialog);
+  $("#select-deal").addEventListener("click", () => openDealsDialog("new"));
+  $("#technique-switch-deal").addEventListener("click", () => openDealsDialog("choose"));
   $("#technique-watch-bot").addEventListener("click", () => setSouthAutoPlay(!southAutoPlay));
-  $("#result-select-deal").addEventListener("click", openDealsDialog);
+  $("#result-select-deal").addEventListener("click", () => openDealsDialog());
+  $$("[data-deal-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => setDealsDialogTab(btn.dataset.dealTab));
+  });
   $("#run-postmortem")?.addEventListener("click", runDealPostmortem);
   $("#result-postmortem")?.addEventListener("click", (event) => {
     const copyBtn = event.target.closest("#copy-postmortem-text");
@@ -2686,7 +2873,20 @@ function bindEvents() {
       if (!$("#result-dialog").open) $("#result-dialog").showModal();
     }
   });
-  $("#deal-random-play").addEventListener("click", newDeal);
+  $("#deal-random-play")?.addEventListener("click", () => newDeal({ watchBot: false, useDialogOptions: true }));
+  $("#deal-random-watch")?.addEventListener("click", () => newDeal({ watchBot: true, useDialogOptions: true }));
+  $("#custom-deal-input")?.addEventListener("input", () => updateCustomDealPreview({ applyMeta: true }));
+  $("#custom-deal-load-table")?.addEventListener("click", loadCurrentTableIntoCustomDeal);
+  $("#custom-deal-clear")?.addEventListener("click", () => {
+    const inputEl = $("#custom-deal-input");
+    if (inputEl) {
+      inputEl.value = "";
+      inputEl.focus();
+    }
+    updateCustomDealPreview();
+  });
+  $("#custom-deal-play")?.addEventListener("click", () => startCustomDealFromDialog({ watchBot: false }));
+  $("#custom-deal-watch")?.addEventListener("click", () => startCustomDealFromDialog({ watchBot: true }));
   $("#specialized-deals-list").addEventListener("click", (event) => {
     const btn = event.target.closest("button[data-deal-id]");
     if (!btn) return;

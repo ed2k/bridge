@@ -177,10 +177,10 @@ export class BridgeGame {
     this.startDeal();
   }
 
-  startDeal(dealNumber = this.dealNumber + 1) {
+  startDeal(dealNumber = this.dealNumber + 1, { dealer = null, vulnerability = null } = {}) {
     this.dealNumber = dealNumber;
-    this.dealer = (dealNumber - 1) % 4;
-    this.vulnerability = boardVulnerability(dealNumber);
+    this.dealer = dealer !== null && dealer !== undefined ? dealer : (dealNumber - 1) % 4;
+    this.vulnerability = vulnerability || boardVulnerability(dealNumber);
     this.hands = [[], [], [], []];
     const deck = shuffleDeck(this.random);
     const firstSeat = (this.dealer + 1) % 4;
@@ -210,6 +210,32 @@ export class BridgeGame {
     this.trickClosed = false;
     this.tricks = [0, 0];
     this.preset = null;
+    this.result = null;
+  }
+
+  startCustomDeal({ hands, dealer = NORTH, vulnerability = "None" }, dealNumber = this.dealNumber + 1) {
+    this.dealNumber = dealNumber;
+    this.dealer = dealer ?? NORTH;
+    this.vulnerability = vulnerability || "None";
+    this.hands = hands.map((hand) => sortHand([...hand]));
+    this.initialHands = this.hands.map((hand) => [...hand]);
+    this.preset = null;
+
+    this.phase = "bidding";
+    this.currentPlayer = this.dealer;
+    this.highestBid = null;
+    this.doubled = 0;
+    this.passes = 0;
+    this.auctionLog = [];
+    this.contract = null;
+    this.declarer = null;
+    this.dummy = null;
+    this.leader = null;
+    this.trick = [];
+    this.lastTrick = null;
+    this.trickHistory = [];
+    this.trickClosed = false;
+    this.tricks = [0, 0];
     this.result = null;
   }
 
