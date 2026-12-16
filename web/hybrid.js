@@ -266,7 +266,7 @@ export class HybridSearchClient {
     });
   }
 
-  async analyzePostmortem(board, timeoutMs = 15000) {
+  async analyzePostmortem(board, timeoutMs = 30000) {
     if (!this.worker && !this.options.enabled) {
       // Allow on-demand postmortem even if live hybrid search was toggled off.
       const prev = this.options.enabled;
@@ -332,5 +332,33 @@ export class HybridSearchClient {
         pending.reject(new Error("Odds calculation cancelled."));
       },
     };
+  }
+
+  async analyzeSuitCombination(request, { timeoutMs = 15000 } = {}) {
+    if (!this.worker && !this.options.enabled) {
+      const prev = this.options.enabled;
+      this.options.enabled = true;
+      try {
+        await this.init();
+      } finally {
+        this.options.enabled = prev;
+      }
+    } else {
+      await this.init();
+    }
+    const id = this.nextId++;
+    return new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new Error(`SuitC analysis timed out after ${Math.round(timeoutMs / 1000)} s.`));
+      }, timeoutMs + 1000);
+      this.pending.set(id, { resolve, reject, timeout });
+      this.worker.postMessage({
+        type: "analyze-suitc",
+        id,
+        request,
+        timeoutMs,
+      });
+    });
   }
 }

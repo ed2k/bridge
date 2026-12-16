@@ -7,8 +7,8 @@
     <meta name="description" content="Play contract bridge against BEN-powered neural bots running privately in your browser with WebAssembly." />
     <title>Bridge Room — Play Against WASM Bots</title>
     <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg" />
-    <link rel="stylesheet" href="./styles.css?v=20" />
-    <script type="module" src="./app.js?v=18"></script>
+    <link rel="stylesheet" href="./styles.css?v=22" />
+    <script type="module" src="./app.js?v=21"></script>
   </head>
   <body>
     <div class="app-shell">
@@ -37,6 +37,7 @@
             <span class="status-dot" aria-hidden="true"></span>
             <span id="engine-label">Loading bot</span>
           </div>
+          <button class="button button-secondary" id="open-suitc-calc" type="button">SuitC</button>
           <button class="button button-secondary" id="open-odds-calc" type="button">Level odds</button>
           <button class="button button-primary" id="select-deal" type="button">Select deal</button>
         </div>
@@ -717,6 +718,191 @@
         </div>
 
         <div class="odds-results-col" id="odds-results-area" aria-live="polite"></div>
+      </div>
+    </dialog>
+
+    <dialog class="modal suitc-modal" id="suitc-dialog" aria-labelledby="suitc-dialog-title">
+      <div class="modal-heading">
+        <div>
+          <span class="eyebrow">Exact single-suit solver · SuitC WASM</span>
+          <h2 id="suitc-dialog-title">Suit combination odds</h2>
+        </div>
+        <button class="icon-button" type="button" data-close-dialog="suitc-dialog" aria-label="Close SuitC calculator">×</button>
+      </div>
+      <p class="suitc-intro">Assign North and South cards for one suit to compute exact winning probabilities for every trick count and the optimal play tree (including safety plays, entries, and vacant places).</p>
+
+      <div class="suitc-toolbar">
+        <div class="suitc-toolbar-group">
+          <div class="suitc-suit-picker" id="suitc-suit-picker" role="group" aria-label="Suit symbol"></div>
+          <button class="button button-secondary suitc-tool-btn" id="suitc-import-table" type="button">Import suit</button>
+          <button class="button button-quiet suitc-tool-btn" id="suitc-swap-ns" type="button">Swap N/S</button>
+          <button class="button button-quiet suitc-tool-btn" id="suitc-clear" type="button">Clear</button>
+        </div>
+        <div class="suitc-presets" id="suitc-presets" aria-label="Classic suit combinations"></div>
+      </div>
+
+      <div class="suitc-layout">
+        <div class="suitc-setup-col">
+          <div class="suitc-ns-inputs">
+            <label class="suitc-text-field">
+              <span>North (dummy)</span>
+              <input id="suitc-north-input" type="text" autocomplete="off" spellcheck="false" placeholder="AQJ73" value="AQJ73" />
+            </label>
+            <label class="suitc-text-field">
+              <span>South (declarer)</span>
+              <input id="suitc-south-input" type="text" autocomplete="off" spellcheck="false" placeholder="862" value="862" />
+            </label>
+          </div>
+          <div class="suitc-ew-summary" id="suitc-ew-summary"></div>
+
+          <section class="suitc-section" aria-label="Interactive card assignment">
+            <div class="suitc-matrix" id="suitc-card-matrix"></div>
+          </section>
+
+          <section class="suitc-section" aria-label="Lead and entry options">
+            <div class="suitc-options-grid">
+              <label class="suitc-select-field">
+                <span>First lead</span>
+                <select id="suitc-lead-hand">
+                  <option value="any" selected>Free (any)</option>
+                  <option value="s">South</option>
+                  <option value="n">North</option>
+                </select>
+              </label>
+              <label class="suitc-select-field" id="suitc-lead-card-wrap" hidden>
+                <span>Lead card</span>
+                <select id="suitc-lead-card"></select>
+              </label>
+              <label class="suitc-select-field">
+                <span>North entries</span>
+                <select id="suitc-entries-n">
+                  <option value="" selected>Free</option>
+                  <option value="0">0</option>
+                  <option value="1">1</option>
+                  <option value="2">2</option>
+                  <option value="3">3</option>
+                  <option value="4">4</option>
+                  <option value="5">5</option>
+                  <option value="6">6</option>
+                </select>
+              </label>
+              <label class="suitc-select-field">
+                <span>South entries</span>
+                <select id="suitc-entries-s">
+                  <option value="" selected>Free</option>
+                  <option value="0">0</option>
+                  <option value="1">1</option>
+                  <option value="2">2</option>
+                  <option value="3">3</option>
+                  <option value="4">4</option>
+                  <option value="5">5</option>
+                  <option value="6">6</option>
+                </select>
+              </label>
+              <label class="suitc-select-field">
+                <span>Max tricks</span>
+                <select id="suitc-max-tricks">
+                  <option value="" selected>Auto</option>
+                  <option value="1">1</option>
+                  <option value="2">2</option>
+                  <option value="3">3</option>
+                  <option value="4">4</option>
+                  <option value="5">5</option>
+                  <option value="6">6</option>
+                  <option value="7">7</option>
+                  <option value="8">8</option>
+                </select>
+              </label>
+            </div>
+          </section>
+
+          <details class="suitc-advanced">
+            <summary>Opponent constraints (vacant places, lengths, known cards)</summary>
+            <div class="suitc-options-grid suitc-adv-grid">
+              <label class="suitc-select-field">
+                <span>West vacant</span>
+                <select id="suitc-west-vacant">
+                  <option value="13" selected>13 (default)</option>
+                  <option value="12">12</option>
+                  <option value="11">11</option>
+                  <option value="10">10</option>
+                  <option value="9">9</option>
+                  <option value="8">8</option>
+                  <option value="7">7</option>
+                  <option value="6">6</option>
+                  <option value="5">5</option>
+                  <option value="4">4</option>
+                  <option value="3">3</option>
+                  <option value="2">2</option>
+                  <option value="1">1</option>
+                  <option value="0">0</option>
+                </select>
+              </label>
+              <label class="suitc-select-field">
+                <span>East vacant</span>
+                <select id="suitc-east-vacant">
+                  <option value="13" selected>13 (default)</option>
+                  <option value="12">12</option>
+                  <option value="11">11</option>
+                  <option value="10">10</option>
+                  <option value="9">9</option>
+                  <option value="8">8</option>
+                  <option value="7">7</option>
+                  <option value="6">6</option>
+                  <option value="5">5</option>
+                  <option value="4">4</option>
+                  <option value="3">3</option>
+                  <option value="2">2</option>
+                  <option value="1">1</option>
+                  <option value="0">0</option>
+                </select>
+              </label>
+              <label class="suitc-select-field">
+                <span>West min</span>
+                <select id="suitc-west-min">
+                  <option value="0" selected>0</option>
+                  <option value="1">1</option>
+                  <option value="2">2</option>
+                  <option value="3">3</option>
+                  <option value="4">4</option>
+                  <option value="5">5</option>
+                  <option value="6">6</option>
+                </select>
+              </label>
+              <label class="suitc-select-field">
+                <span>East min</span>
+                <select id="suitc-east-min">
+                  <option value="0" selected>0</option>
+                  <option value="1">1</option>
+                  <option value="2">2</option>
+                  <option value="3">3</option>
+                  <option value="4">4</option>
+                  <option value="5">5</option>
+                  <option value="6">6</option>
+                </select>
+              </label>
+              <label class="suitc-text-field">
+                <span>West known cards</span>
+                <input id="suitc-west-known" type="text" autocomplete="off" spellcheck="false" placeholder="e.g. K" />
+              </label>
+              <label class="suitc-text-field">
+                <span>East known cards</span>
+                <input id="suitc-east-known" type="text" autocomplete="off" spellcheck="false" placeholder="e.g. Q" />
+              </label>
+            </div>
+            <label class="suitc-check-row">
+              <input id="suitc-prefer-suit-entries" type="checkbox" />
+              <span>Prefer entries inside the suit itself (-u)</span>
+            </label>
+          </details>
+
+          <div class="suitc-run-bar">
+            <div class="suitc-input-status" id="suitc-input-status"></div>
+            <button class="button button-primary" id="suitc-run" type="button">Analyse</button>
+          </div>
+        </div>
+
+        <div class="suitc-results-col" id="suitc-results-area" aria-live="polite"></div>
       </div>
     </dialog>
   </body>

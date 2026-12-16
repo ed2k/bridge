@@ -54,6 +54,22 @@ self.onmessage = async (event) => {
     }
     return;
   }
+  if (message.type === "analyze-combination") {
+    try {
+      const bridge = await initialize();
+      const value = await bridge.analyzeSuitCombination(message.payload || {});
+      self.postMessage({
+        type: "result",
+        id: message.id,
+        value,
+        cacheHits: value.cached ? 1 : 0,
+      });
+    } catch (error) {
+      self.postMessage({ type: "error", id: message.id, message: error?.message || String(error) });
+    }
+    return;
+  }
+
   if (message.type !== "evaluate-leads") return;
 
   try {

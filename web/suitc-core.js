@@ -305,13 +305,298 @@
     }
   }
 
+  function parsePlayTreeSection(lines) {
+    const matrixLines = [];
+    const branchLines = [];
+    let seenPlay = false;
+
+    for (const rawLine of lines) {
+      if (!rawLine.trim()) continue;
+      if (/\bns=/.test(rawLine) || /^\s*[NESW]:/.test(rawLine)) {
+        seenPlay = true;
+      }
+      if (!seenPlay) {
+        matrixLines.push(rawLine);
+      } else {
+        branchLines.push(rawLine);
+      }
+    }
+
+    const compactTreeLines = branchLines.map((line) => {
+      const nsIdx = line.indexOf("ns=");
+      return (nsIdx >= 0 ? line.slice(0, nsIdx) : line).replace(/\s+$/, "");
+    });
+
+    // Extract clean opening play summary from first non-empty branch line
+    let openingLead = null;
+    if (compactTreeLines.length > 0) {
+      const firstMatch = compactTreeLines[0].trim().match(/^([NESW]):([AKQJT98765432])/);
+      if (firstMatch) {
+        openingLead = {
+          seat: firstMatch[1],
+          card: firstMatch[2],
+        };
+      }
+    }
+
+    return {
+      matrixLines,
+      branchLines,
+      compactTreeLines,
+      openingLead,
+    };
+  }
+
+  function formatGoalsLabel(goals = []) {
+    if (!goals.length) return "Optimal play";
+    const hasMax = goals.includes("MAX");
+    const trickGoals = goals
+      .filter((g) => /^N\d+$/i.test(g))
+      .map((g) => Number(g.slice(1)))
+      .sort((a, b) => b - a);
+    const parts = [];
+    if (hasMax) parts.push("Max avg tricks");
+    for (const n of trickGoals) {
+      parts.push(`≥ ${n} trick${n === 1 ? "" : "s"}`);
+    }
+    return parts.join(" · ");
+  }
+
+  function parseFullSuitCReport(stdout) {
+    const base = parseSuitCOutput(stdout);
+    if (!base) return null;
+
+    const northMatch = stdout.match(/^\s*North\s*:\s*([^\r\n]+)/im);
+    const southMatch = stdout.match(/^\s*South\s*:\s*([^\r\n]+)/im);
+    const westMatch = stdout.match(/^\s*West\s*:\s*([^\r\n]+)/im);
+    const eastMatch = stdout.match(/^\s*East\s*:\s*([^\r\n]+)/im);
+
+    const constraints = [];
+    const headerEnd = stdout.indexOf("The optimal results");
+    const headerBlock = headerEnd >= 0 ? stdout.slice(0, headerEnd) : "";
+    for (const line of headerBlock.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      if (/^(North|South|West|East|min number|max number|number of plays|Copyright)/i.test(trimmed)) {
+        continue;
+      }
+      constraints.push(trimmed.replace(/\s+/g, " "));
+    }
+
+    // Build complete cumulative table from maxTricks down to minTricks
+    const cumulativeByTricks = {};
+    for (let t = base.maxTricks; t >= base.minTricks; t -= 1) {
+      cumulativeByTricks[t] = probAtLeast(base, t);
+    }
+
+    // Parse each "The optimum play for: ..." section
+    const plays = [];
+    const sectionRe = /The optimum play for:\s*([^\r\n]+)\r?\n=+\r?\n([\s\S]*?)(?=\r?\nThe optimum play for:|\s*$)/gi;
+    let match;
+    while ((match = sectionRe.exec(stdout)) !== null) {
+      const goalsRaw = match[1].trim().split(/\s+/).filter(Boolean);
+      const bodyLines = match[2].split(/\r?\n/);
+      const exactProbs = {};
+      let expTricks = null;
+      let treeStartIdx = bodyLines.length;
+
+      for (let i = 0; i < bodyLines.length; i += 1) {
+        const line = bodyLines[i];
+        const tMatch = line.match(/^\s*(\d+)\s+tricks?\s*:\s*([0-9]+(?:\.[0-9]+)?)/i);
+        if (tMatch) {
+          exactProbs[Number(tMatch[1])] = clamp(Number(tMatch[2]) / 100, 0, 1);
+          continue;
+        }
+        const rMatch = line.match(/^\s*Result\s*:\s*([0-9]+(?:\.[0-9]+)?)/i);
+        if (rMatch) {
+          expTricks = Number(rMatch[1]);
+          treeStartIdx = i + 1;
+          break;
+        }
+      }
+
+      const playCumProbs = {};
+      let running = 0;
+      for (let t = base.maxTricks; t >= base.minTricks; t -= 1) {
+        running += exactProbs[t] || 0;
+        playCumProbs[t] = clamp(running, 0, 1);
+      }
+
+      const tree = parsePlayTreeSection(bodyLines.slice(treeStartIdx));
+      plays.push({
+        id: goalsRaw.join("_"),
+        goals: goalsRaw,
+        label: formatGoalsLabel(goalsRaw),
+        expTricks: Number.isFinite(expTricks) ? expTricks : base.expTricks,
+        exactProbs,
+        cumulativeProbs: playCumProbs,
+        openingLead: tree.openingLead,
+        compactTree: tree.compactTreeLines.join("\n"),
+        fullTree: [...tree.matrixLines, ...tree.branchLines].join("\n"),
+      });
+    }
+
+    return {
+      north: northMatch ? northMatch[1].trim() : "",
+      south: southMatch ? southMatch[1].trim() : "",
+      west: westMatch ? westMatch[1].trim() : "",
+      east: eastMatch ? eastMatch[1].trim() : "",
+      minTricks: base.minTricks,
+      maxTricks: base.maxTricks,
+      expTricks: base.expTricks,
+      playsCount: base.playsCount,
+      probsByTricks: cumulativeByTricks,
+      constraints,
+      plays,
+    };
+  }
+
+  function sanitizeRankChars(str) {
+    const cleaned = String(str || "")
+      .toUpperCase()
+      .replaceAll("10", "T")
+      .replace(/[^AKQJT98765432]/g, "");
+    const seen = new Set();
+    const out = [];
+    for (const ch of "AKQJT98765432") {
+      if (cleaned.includes(ch) && !seen.has(ch)) {
+        seen.add(ch);
+        out.push(ch);
+      }
+    }
+    return out.join("");
+  }
+
+  function buildCombinationArgs(options = {}) {
+    const north = sanitizeRankChars(options.north);
+    const south = sanitizeRankChars(options.south);
+    const ew = sanitizeRankChars(options.ew);
+
+    if (!north && !south) {
+      throw new Error("Enter at least one card in North or South.");
+    }
+    if (!ew) {
+      throw new Error("At least one opponent (E/W) card is required for SuitC analysis.");
+    }
+    const overlapCheck = new Set();
+    for (const ch of north + south + ew) {
+      if (overlapCheck.has(ch)) {
+        throw new Error(`Duplicate card "${ch}" across North, South, and E/W.`);
+      }
+      overlapCheck.add(ch);
+    }
+
+    const args = ["-pS"];
+
+    if (options.leadHand === "n" || options.leadHand === "s") {
+      const leadCard = sanitizeRankChars(options.leadCard).slice(0, 1);
+      const validLeadCard =
+        leadCard &&
+        ((options.leadHand === "n" && north.includes(leadCard)) ||
+          (options.leadHand === "s" && south.includes(leadCard)))
+          ? leadCard
+          : "";
+      args.push(`-L${options.leadHand}${validLeadCard}`);
+    }
+
+    const entriesN = Number(options.entriesNorth);
+    if (options.entriesNorth !== "" && options.entriesNorth !== null && options.entriesNorth !== undefined && Number.isInteger(entriesN) && entriesN >= 0 && entriesN <= 13) {
+      args.push(`-ln${entriesN}`);
+    }
+    const entriesS = Number(options.entriesSouth);
+    if (options.entriesSouth !== "" && options.entriesSouth !== null && options.entriesSouth !== undefined && Number.isInteger(entriesS) && entriesS >= 0 && entriesS <= 13) {
+      args.push(`-ls${entriesS}`);
+    }
+
+    const wv = Number(options.westVacant);
+    if (Number.isInteger(wv) && wv >= 0 && wv < 13) {
+      args.push(`-wv${wv}`);
+    }
+    const ev = Number(options.eastVacant);
+    if (Number.isInteger(ev) && ev >= 0 && ev < 13) {
+      args.push(`-ev${ev}`);
+    }
+
+    const wm = Number(options.westMin);
+    if (Number.isInteger(wm) && wm > 0 && wm <= ew.length) {
+      args.push(`-wm${wm}`);
+    }
+    const em = Number(options.eastMin);
+    if (Number.isInteger(em) && em > 0 && em <= ew.length) {
+      args.push(`-em${em}`);
+    }
+
+    const westKnown = sanitizeRankChars(options.westKnown);
+    const eastKnown = sanitizeRankChars(options.eastKnown);
+    for (const ch of westKnown) {
+      if (!ew.includes(ch)) throw new Error(`Known West card "${ch}" must be in the missing E/W cards.`);
+      if (eastKnown.includes(ch)) throw new Error(`Card "${ch}" cannot be fixed in both West and East.`);
+    }
+    for (const ch of eastKnown) {
+      if (!ew.includes(ch)) throw new Error(`Known East card "${ch}" must be in the missing E/W cards.`);
+    }
+    if (westKnown) args.push(`-W${westKnown}`);
+    if (eastKnown) args.push(`-E${eastKnown}`);
+
+    const maxTricks = Number(options.maxTricks);
+    if (options.maxTricks !== "" && options.maxTricks !== null && options.maxTricks !== undefined && Number.isInteger(maxTricks) && maxTricks >= 1 && maxTricks <= 13) {
+      args.push(`-t${maxTricks}`);
+    }
+
+    if (options.preferSuitEntries) {
+      args.push("-u");
+    }
+
+    args.push(north || ".", south || ".", ew);
+    return args;
+  }
+
+  SuitCBridge.prototype.analyzeSuitCombination = async function analyzeSuitCombination(options = {}) {
+    await this.init();
+    const args = buildCombinationArgs(options);
+    const cacheKey = `full|${args.join(" ")}`;
+    const cached = this.cacheGet(cacheKey);
+    if (cached !== undefined) {
+      return { ...cached, cached: true };
+    }
+
+    const started = performance.now();
+    const { rc, stdout, stderr } = await this.runSuitC(args);
+    const elapsedMs = Math.round(performance.now() - started);
+    this.solveCount += 1;
+
+    if (rc !== 0) {
+      const msg = (stderr || stdout || `SuitC exited with code ${rc}`).trim();
+      throw new Error(msg.split(/\r?\n/)[0] || "SuitC could not solve this combination.");
+    }
+
+    const report = parseFullSuitCReport(stdout);
+    if (!report) {
+      throw new Error("Could not parse SuitC solver output for this combination.");
+    }
+
+    const result = {
+      ok: true,
+      args,
+      elapsedMs,
+      report,
+      rawOutput: stdout,
+      cached: false,
+    };
+    this.cacheSet(cacheKey, result);
+    return result;
+  };
+
   const api = {
     SuitCBridge,
+    buildCombinationArgs,
     buildEquivalenceMap,
     formatSuitRanks,
+    parseFullSuitCReport,
     parseSuitCOutput,
     probAtLeast,
     rankToChar,
+    sanitizeRankChars,
   };
 
   root.SuitCBridgeCore = api;

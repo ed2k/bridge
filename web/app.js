@@ -26,6 +26,7 @@ import { auditAuctionExplanations } from "./explanation-audit.js";
 import { estimateSeatFromAuction } from "./bid-estimation.js";
 import { formatBidSuggestion, formatPlaySuggestion } from "./suggestion-explain.js";
 import { formatPostmortemText } from "./postmortem-export.js";
+import { annotateAuctionWithTdsl } from "./tdsl.js";
 import {
   extractPbnMetadata,
   formatDealPbn,
@@ -33,6 +34,7 @@ import {
   initOddsCalculator,
   parseDealInput,
 } from "./odds-calculator.js";
+import { initSuitCTool } from "./suitc-tool.js";
 import {
   SPECIALIZED_DEALS,
   getSpecializedDeal,
@@ -1778,9 +1780,9 @@ function renderPostmortemPanel() {
     container.hidden = false;
     container.innerHTML = `
       <div class="result-postmortem-head">
-        <span>52-ply DDS Postmortem</span>
+        <span>52-ply Postmortem</span>
       </div>
-      <p class="result-postmortem-status">Solving double-dummy Par and checking every played card…</p>
+      <p class="result-postmortem-status">Estimating 1-hand + bids odds, solving Par, and checking every played card…</p>
     `;
     return;
   }
@@ -1789,7 +1791,7 @@ function renderPostmortemPanel() {
     container.hidden = false;
     container.innerHTML = `
       <div class="result-postmortem-head">
-        <span>52-ply DDS Postmortem</span>
+        <span>52-ply Postmortem</span>
       </div>
       <p class="result-postmortem-status is-error">${escapeHTML(postmortemState.error || "Postmortem failed.")}</p>
     `;
@@ -1804,7 +1806,13 @@ function renderPostmortemPanel() {
   }
 
   const tagClass = (tag) => {
-    if (tag === "PAR_CONTRACT" || tag === "GOOD_SACRIFICE" || tag === "SOLID_CONTRACT" || tag === "PAR_PASSED_OUT") {
+    if (
+      tag === "PAR_CONTRACT"
+      || tag === "GOOD_STOP"
+      || tag === "GOOD_SACRIFICE"
+      || tag === "SOLID_CONTRACT"
+      || tag === "PAR_PASSED_OUT"
+    ) {
       return "pm-tag";
     }
     if (tag === "MISSED_SLAM" || tag === "MISSED_GAME" || tag === "OVERBID" || tag === "PASSED_OUT_GAME") {
@@ -1814,10 +1822,82 @@ function renderPostmortemPanel() {
   };
   const tagLabel = (tag) => tag.replace(/_/g, " ");
   const fmtImp = (v) => (v > 0 ? `+${v}` : `${v}`);
+  const fmtPct = (p) => `${Math.round((p ?? 0) * 100)}%`;
+  const fmtSigned = (v) => {
+    const r = Math.round(v ?? 0);
+    return r > 0 ? `+${r}` : `${r}`;
+  };
 
   const tagsHtml = (report.bidding?.tags || [])
     .map((t) => `<span class="${tagClass(t)}">${escapeHTML(tagLabel(t))}</span>`)
     .join("");
+
+  const prob = report.probEstimate || null;
+  const probActual = prob?.actualContract || null;
+  const probBest = prob?.bestContract || null;
+  const probDdRef = prob?.ddBestOur || prob?.parContract || null;
+  const bidImpDisplay = report.bidding?.probBasis && report.bidding?.biddingImpProb != null
+    ? report.bidding.biddingImpProb
+    : (report.bidding?.biddingImpVsParDeclarer ?? 0);
+
+  const bestMetricLabel = prob ? "1-Hand Best" : "Par";
+  const bestMetricValue = prob
+    ? (probBest
+        ? `${probBest.label} · ${fmtPct(probBest.makeProb)} (${fmtSigned(probBest.expectedScore)})`
+        : "Pass (0 EV)")
+    : (report.par?.label || "—");
+
+  const ddActualLabel = prob && probActual ? "1-Hand / DD" : "DD vs Actual";
+  const ddActualValue = prob && probActual
+    ? `${fmtPct(probActual.makeProb)} · ${report.play?.ddTricks ?? "—"} DD / ${report.play?.actualTricks ?? "—"} made`
+    : `${report.play?.ddTricks ?? "—"} DD / ${report.play?.actualTricks ?? "—"} made`;
+
+  const impLabel = report.bidding?.probBasis ? "Bid (1H) / Play IMP" : "Bid / Play IMP";
+
+  let probDetailHtml = "";
+  if (prob) {
+    const summaryParts = [];
+    if (probActual) {
+      summaryParts.push(
+        `<strong>${escapeHTML(probActual.label)}</strong> ${fmtPct(probActual.makeProb)} make (${probActual.meanTricks.toFixed(1)}T, ${fmtSigned(probActual.expectedScore)} EV)`,
+      );
+    }
+    const showDdRef = probDdRef && (
+      !probActual
+      || probDdRef.level !== probActual.level
+      || probDdRef.denomination !== probActual.denomination
+    );
+    if (showDdRef) {
+      summaryParts.push(
+        `DD ${escapeHTML(probDdRef.label)}: <strong>${fmtPct(probDdRef.makeProb)}</strong> (${fmtSigned(probDdRef.expectedScore)} EV)`,
+      );
+    } else if (report.par?.label) {
+      summaryParts.push(`DD Par ${escapeHTML(report.par.label)}`);
+    }
+
+    const seatParts = (prob.bySeat || []).map((seatEntry) => {
+      const bits = [];
+      if (seatEntry.actual) {
+        bits.push(`${escapeHTML(seatEntry.actual.label)} ${fmtPct(seatEntry.actual.makeProb)}`);
+      }
+      if (showDdRef && seatEntry.ddBestOur) {
+        bits.push(`DD ${escapeHTML(seatEntry.ddBestOur.label)} ${fmtPct(seatEntry.ddBestOur.makeProb)}`);
+      } else if (!seatEntry.actual && seatEntry.bestContract) {
+        bits.push(`best ${escapeHTML(seatEntry.bestContract.label)} ${fmtPct(seatEntry.bestContract.makeProb)}`);
+      }
+      return `<span><strong>${escapeHTML(seatEntry.seatName)}-only:</strong> ${bits.join(" · ") || "—"}</span>`;
+    });
+
+    probDetailHtml = `
+      <div class="result-postmortem-prob">
+        <div class="pm-prob-row">
+          <span class="pm-prob-kicker">1-hand + bids (${prob.sampleCount} deals)</span>
+          <span class="pm-prob-main">${summaryParts.join(" · ")}</span>
+        </div>
+        ${seatParts.length ? `<div class="pm-prob-seats">${seatParts.join("")}</div>` : ""}
+      </div>
+    `;
+  }
 
   const mistakes = report.play?.mistakes || [];
   const roleLabel = {
@@ -1846,10 +1926,11 @@ function renderPostmortemPanel() {
       <div class="result-postmortem-tags">${tagsHtml}</div>
     </div>
     <div class="result-postmortem-metrics">
-      <div><span>Par</span><strong>${escapeHTML(report.par?.label || "—")}</strong></div>
-      <div><span>DD vs Actual</span><strong>${report.play?.ddTricks ?? "—"} DD / ${report.play?.actualTricks ?? "—"} made</strong></div>
-      <div><span>Bid / Play IMP</span><strong>${escapeHTML(fmtImp(report.bidding?.biddingImpVsParDeclarer ?? 0))} / ${escapeHTML(fmtImp(report.play?.playImpDiffDeclarer ?? 0))}</strong></div>
+      <div><span>${escapeHTML(bestMetricLabel)}</span><strong>${escapeHTML(bestMetricValue)}</strong></div>
+      <div><span>${escapeHTML(ddActualLabel)}</span><strong>${escapeHTML(ddActualValue)}</strong></div>
+      <div><span>${escapeHTML(impLabel)}</span><strong>${escapeHTML(fmtImp(bidImpDisplay))} / ${escapeHTML(fmtImp(report.play?.playImpDiffDeclarer ?? 0))}</strong></div>
     </div>
+    ${probDetailHtml}
     ${mistakesHtml}
     <div class="result-postmortem-export">
       <span class="pm-export-hint">Export analysis for improvement review</span>
@@ -1942,9 +2023,26 @@ async function runDealPostmortem() {
   renderPostmortemPanel();
 
   try {
+    const tdslTree = bot.tdsl?.tree || await bot.tdsl?.init?.().catch(() => null);
+    const rawAuction = (game.auctionLog || [])
+      .filter((entry) => entry && ["bid", "pass", "double", "redouble"].includes(entry.type))
+      .map((entry) => ({
+        seat: entry.seat,
+        type: entry.type,
+        level: entry.level,
+        denomination: entry.denomination,
+        text: entry.text,
+        explanation: entry.explanation,
+        requires: entry.requires,
+        means: entry.means,
+        alert: entry.alert,
+      }));
+    const annotatedAuction = tdslTree ? annotateAuctionWithTdsl(tdslTree, rawAuction) : rawAuction;
     const board = {
       hands: game.initialHands.map((hand) => [...hand]),
+      dealer: game.dealer,
       vulnerability: game.vulnerability || "None",
+      auctionLog: annotatedAuction,
       contract: game.contract
         ? {
             level: game.contract.level,
@@ -3022,6 +3120,20 @@ function bindEvents() {
       auctionLog: game.auctionLog || [],
       contract: game.contract,
       declarer: game.declarer,
+    }),
+  });
+
+  initSuitCTool({
+    getHybrid: () => bot.hybrid,
+    getTableState: () => ({
+      phase: game.phase,
+      hands: game.hands || game.initialHands || null,
+      trick: game.trick || [],
+      trickClosed: Boolean(game.trickClosed),
+      trickHistory: game.trickHistory || [],
+      contract: game.contract || null,
+      highestBid: game.highestBid || null,
+      currentPlayer: game.currentPlayer,
     }),
   });
 }

@@ -389,6 +389,27 @@ class SuitCWorkerClient {
     this.cacheHits += result.cacheHits || 0;
     return result.value;
   }
+
+  async analyzeSuitCombination(payload, timeoutMs = 15000) {
+    if (!this.available) await this.init();
+    if (!this.available) throw this.error || new Error("SuitC worker is unavailable.");
+
+    const id = this.nextId++;
+    const result = await new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => {
+        this.pending.delete(id);
+        const error = new Error("SuitC combination analysis timed out. Try fewer missing cards or tighter constraints.");
+        this.error = error;
+        this.emitStatus(false, error);
+        this.terminate();
+        reject(error);
+      }, Math.max(1000, timeoutMs));
+      this.pending.set(id, { resolve, reject, timeout });
+      this.worker.postMessage({ type: "analyze-combination", id, payload });
+    });
+    this.cacheHits += result.cacheHits || 0;
+    return result.value;
+  }
 }
 
 function postCombinedStatus() {
@@ -466,6 +487,23 @@ self.onmessage = async (event) => {
     }
     return;
   }
+  if (message.type === "analyze-suitc") {
+    try {
+      await initialize();
+      suitcClient.beginEvaluation();
+      if (!suitcClient.available) {
+        await suitcClient.init();
+      }
+      if (!suitcClient.available) {
+        throw suitcClient.error || new Error("SuitC WebAssembly solver is unavailable.");
+      }
+      const result = await suitcClient.analyzeSuitCombination(message.request || {}, message.timeoutMs || 15000);
+      self.postMessage({ type: "result", id: message.id, result });
+    } catch (error) {
+      self.postMessage({ type: "error", id: message.id, message: error?.message || String(error) });
+    }
+    return;
+  }
   if (message.type === "postmortem") {
     try {
       await Promise.all([initialize(), ensurePostmortemScript()]);
@@ -473,7 +511,9 @@ self.onmessage = async (event) => {
       if (!ddsClient.available) {
         throw ddsClient.error || new Error("DDS WebAssembly solver is unavailable for postmortem analysis.");
       }
-      const result = await PostmortemCore.analyzeBoard(message.board, ddsClient);
+      const result = await PostmortemCore.analyzeBoard(message.board, ddsClient, {
+        estimateContractOdds: HybridWorkerCore.estimateContractOdds,
+      });
       self.postMessage({ type: "result", id: message.id, result });
     } catch (error) {
       self.postMessage({ type: "error", id: message.id, message: error?.message || String(error) });

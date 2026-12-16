@@ -90,35 +90,90 @@ function formatBidCall(entry) {
   return entry.text || "";
 }
 
+function pct(value) {
+  if (!Number.isFinite(value)) return "—";
+  return `${Math.round(value * 100)}%`;
+}
+
 function buildImprovementSuggestions({ report, game, audit }) {
   const suggestions = [];
   const tags = report?.bidding?.tags || [];
   const parLabel = report?.par?.label || "Par";
-  const bidImp = report?.bidding?.biddingImpVsParDeclarer ?? 0;
+  const prob = report?.probEstimate || null;
+  const probActual = prob?.actualContract || null;
+  const probBest = prob?.bestContract || null;
+  const probDdRef = prob?.ddBestOur || prob?.parContract || null;
+  const hasProb = Boolean(report?.bidding?.probBasis && prob);
+  const bidImp = hasProb && report?.bidding?.biddingImpProb != null
+    ? report.bidding.biddingImpProb
+    : (report?.bidding?.biddingImpVsParDeclarer ?? 0);
+  const basisNote = hasProb ? "1-hand + bids EV" : "DD Par";
 
-  if (tags.includes("MISSED_SLAM")) {
+  if (tags.includes("GOOD_STOP")) {
+    const actualText = probActual
+      ? `${probActual.label} (${pct(probActual.makeProb)} make, ${signed(Math.round(probActual.expectedScore))} EV)`
+      : report.contractLabel;
+    const ddText = probDdRef
+      ? `${probDdRef.label} had only ${pct(probDdRef.makeProb)} 1-hand odds (${signed(Math.round(probDdRef.expectedScore))} EV)`
+      : `4-hand DD Par was ${parLabel}`;
     suggestions.push(
-      `Bidding — Missed slam: Final contract ${report.contractLabel} fell short of slam (${parLabel}; ${signed(bidImp)} IMP vs Par). Review slam-try, cuebid, or keycard continuation after the fit/strength was established.`,
+      `Bidding — Good stop: Staying in ${actualText} was probabilistically sound (${signed(bidImp)} IMP vs ${basisNote}); ${ddText}.`,
+    );
+  } else if (tags.includes("LUCKY_MAKE")) {
+    const actualText = probActual
+      ? `${probActual.label} (${pct(probActual.makeProb)} 1-hand odds, ${signed(Math.round(probActual.expectedScore))} EV)`
+      : report.contractLabel;
+    const bestText = probBest
+      ? `${probBest.label} (${pct(probBest.makeProb)}, ${signed(Math.round(probBest.expectedScore))} EV)`
+      : "stopping lower";
+    suggestions.push(
+      `Bidding — Lucky make: ${actualText} made double-dummy on a favorable lie, but single-hand odds favored ${bestText} (${signed(bidImp)} IMP vs ${basisNote}).`,
+    );
+  } else if (tags.includes("UNLUCKY_LAY")) {
+    const actualText = probActual
+      ? `${probActual.label} (${pct(probActual.makeProb)} 1-hand odds, ${signed(Math.round(probActual.expectedScore))} EV)`
+      : report.contractLabel;
+    suggestions.push(
+      `Bidding — Unlucky lie: ${actualText} went down double-dummy (${report.play?.ddTricks ?? "?"} DD tricks), but the contract was reasonable on 1-hand + bids odds (${signed(bidImp)} IMP vs ${basisNote}).`,
+    );
+  } else if (tags.includes("MISSED_SLAM")) {
+    const targetText = probBest
+      ? `${probBest.label} (${pct(probBest.makeProb)} 1-hand odds)`
+      : parLabel;
+    suggestions.push(
+      `Bidding — Missed slam: Final contract ${report.contractLabel} fell short of ${targetText} (${signed(bidImp)} IMP vs ${basisNote}). Review slam-try, cuebid, or keycard continuation after the fit/strength was established.`,
     );
   } else if (tags.includes("MISSED_GAME")) {
+    const targetText = probBest
+      ? `${probBest.label} (${pct(probBest.makeProb)} 1-hand odds, ${signed(Math.round(probBest.expectedScore))} EV)`
+      : parLabel;
     suggestions.push(
-      `Bidding — Missed game: Stopped in ${report.contractLabel} when game was makeable (${parLabel}; ${signed(bidImp)} IMP vs Par). Check hand evaluation and invitational/forcing sequences.`,
+      `Bidding — Missed game: Stopped in ${report.contractLabel} when ${targetText} was favored (${signed(bidImp)} IMP vs ${basisNote}). Check hand evaluation and invitational/forcing sequences.`,
     );
   } else if (tags.includes("OVERBID")) {
+    const oddsNote = probActual ? `; ${pct(probActual.makeProb)} 1-hand odds` : "";
     suggestions.push(
-      `Bidding — Overbid: ${report.contractLabel} was double-dummy unmakeable (${report.play?.ddTricks ?? "?"} DD tricks vs required ${(report.contract?.level ?? 0) + 6}; ${signed(bidImp)} IMP vs Par). Check where values were duplicated or over-valued.`,
+      `Bidding — Overbid: ${report.contractLabel} was unmakeable (${report.play?.ddTricks ?? "?"} DD tricks vs required ${(report.contract?.level ?? 0) + 6}${oddsNote}; ${signed(bidImp)} IMP vs ${basisNote}). Check where values were duplicated or over-valued.`,
     );
   } else if (tags.includes("PASSED_OUT_GAME")) {
+    const targetText = probBest ? `${probBest.label} (${pct(probBest.makeProb)} 1-hand odds)` : parLabel;
     suggestions.push(
-      `Bidding — Passed out a makeable game (${parLabel}). Check opening and balancing-seat thresholds.`,
+      `Bidding — Passed out a playable game (${targetText}). Check opening and balancing-seat thresholds.`,
     );
-  } else if (tags.includes("SUBOPTIMAL_STRAIN")) {
+  } else if (tags.includes("WRONG_STRAIN") || tags.includes("SUBOPTIMAL_STRAIN")) {
+    const targetText = probBest ? `${probBest.label} (${pct(probBest.makeProb)} 1-hand odds)` : parLabel;
     suggestions.push(
-      `Bidding — Suboptimal strain: ${report.contractLabel} gave up points compared to ${parLabel} (${signed(bidImp)} IMP vs Par). Review strain selection (major vs NT vs minor).`,
+      `Bidding — Wrong strain: ${report.contractLabel} gave up expected value compared to ${targetText} (${signed(bidImp)} IMP vs ${basisNote}). Review strain selection (major vs NT vs minor).`,
+    );
+  } else if (tags.includes("UNDERBID")) {
+    const targetText = probBest ? `${probBest.label} (${pct(probBest.makeProb)} 1-hand odds)` : parLabel;
+    suggestions.push(
+      `Bidding — Underbid: ${report.contractLabel} left value on the table vs ${targetText} (${signed(bidImp)} IMP vs ${basisNote}).`,
     );
   } else if (tags.includes("PAR_CONTRACT") || tags.includes("SOLID_CONTRACT") || tags.includes("GOOD_SACRIFICE")) {
+    const oddsNote = probActual ? ` — ${pct(probActual.makeProb)} 1-hand make odds` : "";
     suggestions.push(
-      `Bidding — Solid auction (${tags.map((t) => t.replace(/_/g, " ")).join(", ")}; ${signed(bidImp)} IMP vs Par ${parLabel}).`,
+      `Bidding — Solid auction (${tags.map((t) => t.replace(/_/g, " ")).join(", ")}${oddsNote}; ${signed(bidImp)} IMP vs ${basisNote}).`,
     );
   }
 
@@ -214,16 +269,59 @@ export function formatPostmortemText({
     );
   }
 
-  lines.push(`Par: ${report.par?.label || "—"} (NS Par Score: ${signed(report.par?.nsScore ?? 0)})`);
+  const prob = report.probEstimate || null;
+  if (prob) {
+    const bestLabel = prob.bestContract
+      ? `${prob.bestContract.label} (${pct(prob.bestContract.makeProb)} make, ${signed(Math.round(prob.bestContract.expectedScore))} EV)`
+      : "Pass (0 EV)";
+    const actualPart = prob.actualContract
+      ? `Actual ${prob.actualContract.label}: ${pct(prob.actualContract.makeProb)} make (${prob.actualContract.meanTricks.toFixed(1)} avg T, ${signed(Math.round(prob.actualContract.expectedScore))} EV) | `
+      : "";
+    lines.push(
+      `1-Hand + Bids Estimate (${prob.sampleCount} deals): ${actualPart}Prob. Best: ${bestLabel} | Bidding (1H Prob): ${signed(report.bidding?.biddingImpProb ?? 0)} IMP`,
+    );
+  }
+  lines.push(`4-Hand DD Par: ${report.par?.label || "—"} (NS Par Score: ${signed(report.par?.nsScore ?? 0)})`);
   if (report.contract) {
     lines.push(
-      `Double-Dummy: ${report.play?.ddTricks ?? "—"} DD tricks vs ${report.play?.actualTricks ?? "—"} actual | Bidding vs Par: ${signed(report.bidding?.biddingImpVsParDeclarer ?? 0)} IMP | Play vs DD: ${signed(report.play?.playImpDiffDeclarer ?? 0)} IMP | Total NS vs Par: ${signed(report.play?.totalImpVsParNs ?? 0)} IMP`,
+      `Double-Dummy: ${report.play?.ddTricks ?? "—"} DD tricks vs ${report.play?.actualTricks ?? "—"} actual | Bidding vs DD Par: ${signed(report.bidding?.biddingImpVsParDeclarer ?? 0)} IMP | Play vs DD: ${signed(report.play?.playImpDiffDeclarer ?? 0)} IMP | Total NS vs Par: ${signed(report.play?.totalImpVsParNs ?? 0)} IMP`,
     );
   }
   if (report.bidding?.tags?.length) {
     lines.push(`Bidding Tags: ${report.bidding.tags.map((t) => t.replace(/_/g, " ")).join(", ")}`);
   }
   lines.push("");
+
+  if (prob) {
+    lines.push(`--- PROBABILISTIC ESTIMATE (1-HAND + BIDS, ${prob.sampleCount} SAMPLED DEALS) ---`);
+    if (prob.actualContract) {
+      lines.push(
+        `Actual Contract ${prob.actualContract.label}: ${pct(prob.actualContract.makeProb)} make | ${prob.actualContract.meanTricks.toFixed(2)} avg tricks | ${signed(Math.round(prob.actualContract.expectedScore))} EV`,
+      );
+    }
+    if (prob.bestContract) {
+      lines.push(
+        `Probabilistic Best ${prob.bestContract.label}: ${pct(prob.bestContract.makeProb)} make | ${prob.bestContract.meanTricks.toFixed(2)} avg tricks | ${signed(Math.round(prob.bestContract.expectedScore))} EV`,
+      );
+    } else {
+      lines.push("Probabilistic Best: Pass (0 EV)");
+    }
+    if (prob.ddBestOur) {
+      lines.push(
+        `4-Hand DD Best (${prob.ddBestOur.label}): ${pct(prob.ddBestOur.makeProb)} make on 1-hand odds | ${prob.ddBestOur.meanTricks.toFixed(2)} avg tricks | ${signed(Math.round(prob.ddBestOur.expectedScore))} EV`,
+      );
+    }
+    for (const s of prob.bySeat || []) {
+      const parts = [];
+      if (s.actual) parts.push(`${s.actual.label}: ${pct(s.actual.makeProb)} (${signed(Math.round(s.actual.expectedScore))} EV)`);
+      if (s.ddBestOur && (!s.actual || s.ddBestOur.level !== s.actual.level || s.ddBestOur.denomination !== s.actual.denomination)) {
+        parts.push(`DD ${s.ddBestOur.label}: ${pct(s.ddBestOur.makeProb)} (${signed(Math.round(s.ddBestOur.expectedScore))} EV)`);
+      }
+      if (s.bestContract) parts.push(`best ${s.bestContract.label} (${pct(s.bestContract.makeProb)})`);
+      lines.push(`  ${s.seatName}-only (${s.solved} deals): ${parts.join(" | ") || "—"}`);
+    }
+    lines.push("");
+  }
 
   // 1. All 4 Hands
   lines.push("--- HANDS ---");

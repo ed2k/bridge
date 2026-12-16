@@ -3447,7 +3447,9 @@
     let avgLogL = 0;
 
     if (hasAuction) {
-      const poolGoal = clamp(sampleCount * 220, 4500, 14000);
+      const poolGoal = Number.isFinite(Number(request?.poolLimit)) && Number(request.poolLimit) > 0
+        ? clamp(Math.round(Number(request.poolLimit)), sampleCount * 20, 14000)
+        : clamp(sampleCount * 220, 4500, 14000);
       const seen = new Set();
       const candidates = [];
       for (let attempt = 0; attempt < poolGoal * 2 && candidates.length < poolGoal; attempt += 1) {
