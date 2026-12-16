@@ -420,6 +420,8 @@ async function initialize() {
   };
 }
 
+const cancelledOddsIds = new Set();
+
 self.onmessage = async (event) => {
   const message = event.data || {};
   if (message.type === "init") {
@@ -438,6 +440,30 @@ self.onmessage = async (event) => {
   }
   if (message.type === "ping") {
     self.postMessage({ type: "pong", id: message.id });
+    return;
+  }
+  if (message.type === "cancel-odds") {
+    if (message.id != null) cancelledOddsIds.add(message.id);
+    return;
+  }
+  if (message.type === "estimate-odds") {
+    const reqId = message.id;
+    try {
+      await initialize();
+      ddsClient.beginEvaluation();
+      const dds = ddsClient.available ? ddsClient : null;
+      const result = await HybridWorkerCore.estimateContractOdds(message.request, dds, {
+        onProgress: (progress) => {
+          self.postMessage({ type: "progress", id: reqId, progress });
+        },
+        isCancelled: () => cancelledOddsIds.has(reqId),
+      });
+      cancelledOddsIds.delete(reqId);
+      self.postMessage({ type: "result", id: reqId, result });
+    } catch (error) {
+      cancelledOddsIds.delete(reqId);
+      self.postMessage({ type: "error", id: reqId, message: error?.message || String(error) });
+    }
     return;
   }
   if (message.type === "postmortem") {

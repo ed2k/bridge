@@ -7,8 +7,8 @@
     <meta name="description" content="Play contract bridge against BEN-powered neural bots running privately in your browser with WebAssembly." />
     <title>Bridge Room — Play Against WASM Bots</title>
     <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg" />
-    <link rel="stylesheet" href="./styles.css?v=18" />
-    <script type="module" src="./app.js?v=16"></script>
+    <link rel="stylesheet" href="./styles.css?v=19" />
+    <script type="module" src="./app.js?v=17"></script>
   </head>
   <body>
     <div class="app-shell">
@@ -37,6 +37,7 @@
             <span class="status-dot" aria-hidden="true"></span>
             <span id="engine-label">Loading bot</span>
           </div>
+          <button class="button button-secondary" id="open-odds-calc" type="button">Level odds</button>
           <button class="button button-secondary" id="select-deal" type="button">Select deal</button>
           <button class="button button-quiet" id="new-deal" type="button">New deal</button>
         </div>
@@ -467,6 +468,152 @@
         </div>
       </div>
       <div class="deals-list" id="specialized-deals-list"></div>
+    </dialog>
+
+    <dialog class="modal odds-modal" id="odds-dialog" aria-labelledby="odds-dialog-title">
+      <div class="modal-heading">
+        <div>
+          <span class="eyebrow">Information-set Monte Carlo DDS</span>
+          <h2 id="odds-dialog-title">Contract level odds</h2>
+        </div>
+        <button class="icon-button" type="button" data-close-dialog="odds-dialog" aria-label="Close level odds calculator">×</button>
+      </div>
+      <p class="odds-intro">Input your 13-card hand and the auction (or import the live table) to estimate the chance of making any level 1–7 using strictly your own cards and the bids.</p>
+
+      <div class="odds-toolbar">
+        <div class="odds-toolbar-group">
+          <button class="button button-secondary odds-tool-btn" id="odds-import-table" type="button">Import table</button>
+          <button class="button button-quiet odds-tool-btn" id="odds-random-hand" type="button">Random hand</button>
+        </div>
+        <div class="odds-presets" id="odds-presets" aria-label="Example scenarios"></div>
+      </div>
+
+      <div class="odds-layout">
+        <div class="odds-setup-col">
+          <div class="odds-meta-grid">
+            <label class="odds-select-field">
+              <span>Your seat</span>
+              <select id="odds-own-seat">
+                <option value="0">North</option>
+                <option value="1">East</option>
+                <option value="2" selected>South</option>
+                <option value="3">West</option>
+              </select>
+            </label>
+            <label class="odds-select-field">
+              <span>Dealer</span>
+              <select id="odds-dealer">
+                <option value="0" selected>North</option>
+                <option value="1">East</option>
+                <option value="2">South</option>
+                <option value="3">West</option>
+              </select>
+            </label>
+            <label class="odds-select-field">
+              <span>Vulnerability</span>
+              <select id="odds-vul">
+                <option value="None">None</option>
+                <option value="NS" selected>N/S</option>
+                <option value="EW">E/W</option>
+                <option value="Both">Both</option>
+              </select>
+            </label>
+          </div>
+
+          <section class="odds-section">
+            <div class="odds-section-head">
+              <label for="odds-hand-input">Your hand (13 cards or 4-hand PBN)</label>
+              <button class="text-button" id="odds-picker-toggle" type="button" aria-expanded="false">Pick cards visually</button>
+            </div>
+            <input
+              id="odds-hand-input"
+              class="odds-text-input"
+              type="text"
+              autocomplete="off"
+              spellcheck="false"
+              placeholder="AKQ5.J84.KT92.63  or  N:... E:... S:... W:..."
+            />
+            <div class="odds-field-status" id="odds-hand-status"></div>
+            <div class="odds-hand-preview" id="odds-hand-preview" aria-label="Parsed hand by suit"></div>
+            <div class="odds-card-picker" id="odds-card-picker" hidden></div>
+          </section>
+
+          <section class="odds-section">
+            <div class="odds-section-head">
+              <label for="odds-auction-input">Auction bids</label>
+              <div class="odds-inline-actions">
+                <button class="text-button" id="odds-bid-undo" type="button">Undo</button>
+                <button class="text-button" id="odds-bid-clear" type="button">Clear</button>
+              </div>
+            </div>
+            <div class="odds-auction-input-row">
+              <input
+                id="odds-auction-input"
+                class="odds-text-input"
+                type="text"
+                autocomplete="off"
+                spellcheck="false"
+                placeholder="1NT P 2C P 2S P"
+              />
+              <button class="button button-secondary odds-apply-btn" id="odds-auction-apply" type="button">Set</button>
+            </div>
+            <div class="odds-field-status" id="odds-auction-status"></div>
+            <div class="odds-auction-table" id="odds-auction-table" aria-label="Auction table"></div>
+
+            <div class="odds-bid-box">
+              <div class="odds-seg-row" id="odds-bid-levels" role="group" aria-label="Add bid level"></div>
+              <div class="odds-seg-row" id="odds-bid-strains" role="group" aria-label="Add bid strain"></div>
+              <div class="odds-bid-box-actions">
+                <button class="button button-secondary odds-tool-btn" id="odds-bid-add" type="button">Add 1♣</button>
+                <button class="button button-quiet odds-tool-btn" id="odds-bid-pass" type="button">Pass</button>
+                <button class="button button-quiet odds-tool-btn" id="odds-bid-double" type="button">X</button>
+                <button class="button button-quiet odds-tool-btn" id="odds-bid-redouble" type="button">XX</button>
+              </div>
+            </div>
+          </section>
+
+          <section class="odds-section">
+            <div class="odds-section-head">
+              <span>Target contract &amp; samples</span>
+            </div>
+            <div class="odds-target-grid">
+              <div class="odds-seg-row" id="odds-target-strain" role="group" aria-label="Target strain"></div>
+              <div class="odds-seg-row" id="odds-target-level" role="group" aria-label="Target level"></div>
+            </div>
+            <div class="odds-run-options">
+              <label class="odds-select-field">
+                <span>Declarer</span>
+                <select id="odds-declarer">
+                  <option value="auto" selected>Auto (South)</option>
+                  <option value="0">North</option>
+                  <option value="1">East</option>
+                  <option value="2">South</option>
+                  <option value="3">West</option>
+                </select>
+              </label>
+              <label class="odds-select-field">
+                <span>Sampled deals</span>
+                <select id="odds-samples">
+                  <option value="12">12 (fast)</option>
+                  <option value="24" selected>24 (balanced)</option>
+                  <option value="40">40 (precise)</option>
+                  <option value="64">64 (deep)</option>
+                </select>
+              </label>
+            </div>
+            <div class="odds-run-actions">
+              <button class="button button-primary" id="odds-run" type="button">Calculate odds</button>
+              <button class="button button-quiet" id="odds-cancel" type="button" hidden>Cancel</button>
+            </div>
+            <div class="odds-progress" id="odds-progress-wrap" hidden>
+              <div class="odds-progress-track"><span id="odds-progress-bar"></span></div>
+              <span class="odds-progress-label" id="odds-progress-label">Preparing…</span>
+            </div>
+          </section>
+        </div>
+
+        <div class="odds-results-col" id="odds-results-area" aria-live="polite"></div>
+      </div>
     </dialog>
   </body>
 </html>

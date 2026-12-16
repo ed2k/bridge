@@ -777,6 +777,70 @@ function buildBrillTdslExplanation(node, topRule, pathTokens) {
   };
 }
 
+/**
+ * Describes a call token at a given public auction prefix strictly from the TDSL
+ * tree without inspecting any hidden hand. Used to annotate inputted auctions
+ * for blind-info probability calculation.
+ */
+export function describeTdslCallAtHistory(tree, historyTokens = [], rawCallToken = "") {
+  if (!tree || !tree.nodes) return null;
+  let callToken = String(rawCallToken || "").trim().toUpperCase();
+  try {
+    callToken = parseTdslCall(callToken).token;
+  } catch {
+    return null;
+  }
+  const { nodeName, pathTokens } = traceTdslNode(tree, historyTokens);
+  if (nodeName === FALLBACK_NODE_NAME) return null;
+  const node = tree.nodes.get(nodeName);
+  if (!node || !node.rules.length) return null;
+
+  const auctionLen = historyTokens.length;
+  const matching = node.rules.filter(
+    (r) => !r.isNegative && r.callToken === callToken && matchesPublicAuctionLen(r, auctionLen),
+  );
+  if (!matching.length) return null;
+
+  matching.sort((a, b) => b.priority - a.priority);
+  const hasUnconditional = matching.some((r) => (r.conditions || []).length === 0);
+  // If this call has an unconditional catch-all rule (typically fallback PASS),
+  // avoid forcing narrower sibling requires onto every pass.
+  const topRule = hasUnconditional
+    ? matching.find((r) => (r.conditions || []).length === 0)
+    : matching[0];
+  return buildBrillTdslExplanation(node, topRule, pathTokens);
+}
+
+/**
+ * Returns a copy of an auction log where calls missing explicit explanations
+ * are annotated from the TDSL bidding tree using only prior public calls.
+ */
+export function annotateAuctionWithTdsl(tree, auctionLog = []) {
+  const result = [];
+  const historyTokens = [];
+  for (const entry of auctionLog || []) {
+    if (!entry || !["bid", "pass", "double", "redouble"].includes(entry.type)) {
+      result.push(entry);
+      continue;
+    }
+    const token = auctionEntryToTdslToken(entry);
+    let enriched = { ...entry };
+    if (tree && token && !entry.requires && !entry.explanation) {
+      const desc = describeTdslCallAtHistory(tree, historyTokens, token);
+      if (desc) {
+        if (desc.explanation) enriched.explanation = desc.explanation;
+        if (desc.requires) enriched.requires = desc.requires;
+        if (desc.means) enriched.means = desc.means;
+        if (desc.alert) enriched.alert = true;
+        if (desc.ruleSet) enriched.ruleSet = desc.ruleSet;
+      }
+    }
+    if (token) historyTokens.push(token);
+    result.push(enriched);
+  }
+  return result;
+}
+
 export function evaluateTdslTree(tree, context) {
   const started = performance.now();
   const historyTokens = auctionLogToTdslTokens(context.auctionLog);

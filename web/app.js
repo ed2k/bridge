@@ -24,6 +24,7 @@ import { auditAuctionExplanations } from "./explanation-audit.js";
 import { estimateSeatFromAuction } from "./bid-estimation.js";
 import { formatBidSuggestion, formatPlaySuggestion } from "./suggestion-explain.js";
 import { formatPostmortemText } from "./postmortem-export.js";
+import { initOddsCalculator } from "./odds-calculator.js";
 import {
   SPECIALIZED_DEALS,
   getSpecializedDeal,
@@ -2809,6 +2810,20 @@ function bindEvents() {
   }
   $("#south-hand").addEventListener("click", cardClick);
   $("#north-hand").addEventListener("click", cardClick);
+
+  initOddsCalculator({
+    bot,
+    getCurrentTableSnapshot: () => ({
+      ownSeat: SOUTH,
+      dealer: game.dealer,
+      vulnerability: game.vulnerability,
+      ownCards: game.initialHands?.[SOUTH] || game.hands?.[SOUTH] || [],
+      actualHands: game.initialHands || null,
+      auctionLog: game.auctionLog || [],
+      contract: game.contract,
+      declarer: game.declarer,
+    }),
+  });
 }
 
 async function boot() {

@@ -432,6 +432,44 @@ export function explainFallbackBid(action, auctionLog = [], seat = 0) {
     });
   }
 
+  // 4D2. RKCB keycard response (5C/5D/5H/5S) or 5NT King Ask after our side's 4NT
+  if (
+    level === 5 &&
+    !isNt &&
+    lastBid &&
+    lastBid.seat === partnerSeat &&
+    lastBid.level === 4 &&
+    lastBid.denomination === 4 &&
+    ourBids.some((b) => b.denomination < 4)
+  ) {
+    const respDesc = denomination === 0
+      ? "RKCB response: 1 or 4 keycards"
+      : denomination === 1
+        ? "RKCB response: 0 or 3 keycards"
+        : denomination === 2
+          ? "RKCB response: 2 keycards without trump Queen"
+          : "RKCB response: 2 keycards with trump Queen";
+    return makeResult({
+      means: `RKCB_RESP_5${suitLetter}`,
+      description: respDesc,
+      requires: "",
+      alert: true,
+    });
+  }
+  if (
+    level === 5 &&
+    isNt &&
+    ourBids.some((b) => b.level === 4 && b.denomination === 4) &&
+    ourBids.some((b) => b.denomination < 4)
+  ) {
+    return makeResult({
+      means: "RKCB_5NT_KING_ASK",
+      description: "5NT Grand Slam King Ask (all keycards held)",
+      requires: "",
+      alert: true,
+    });
+  }
+
   // 4E. Jacoby 2NT response over partner's uncontested 1H/1S opening
   if (
     level === 2

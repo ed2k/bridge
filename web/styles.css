@@ -4371,6 +4371,891 @@ button.card.is-illegal {
   }
 }
 
+/* ---- Contract Level Odds Calculator Modal ---- */
+.odds-modal {
+  width: min(1080px, calc(100% - 28px));
+  max-height: min(92vh, 920px);
+  overflow-y: auto;
+}
+
+.odds-intro {
+  margin: 10px 0 14px;
+  color: var(--site-muted);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.odds-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding-bottom: 14px;
+  margin-bottom: 16px;
+  border-bottom: 1px solid var(--site-border);
+}
+
+.odds-toolbar-group,
+.odds-presets {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.odds-tool-btn {
+  min-height: 34px;
+  padding: 0 12px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.odds-preset-btn {
+  min-height: 32px;
+  padding: 0 11px;
+  border: 1px solid var(--site-border);
+  border-radius: 8px;
+  background: rgba(16, 33, 37, 0.9);
+  color: var(--site-muted);
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 150ms ease, color 150ms ease, background 150ms ease;
+}
+
+.odds-preset-btn:hover {
+  border-color: rgba(201, 161, 91, 0.55);
+  color: var(--site-fg);
+  background: rgba(201, 161, 91, 0.08);
+}
+
+.odds-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 0.96fr) minmax(0, 1.04fr);
+  gap: 20px;
+  align-items: start;
+}
+
+.odds-setup-col,
+.odds-results-col {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+}
+
+.odds-meta-grid,
+.odds-run-options {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.odds-run-options {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin-top: 10px;
+}
+
+.odds-select-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.odds-select-field > span {
+  color: var(--site-muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.odds-select-field select,
+.odds-text-input {
+  width: 100%;
+  min-height: 36px;
+  padding: 6px 10px;
+  border: 1px solid var(--site-border);
+  border-radius: 8px;
+  background: #0d1c20;
+  color: var(--site-fg);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.odds-text-input {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12.5px;
+}
+
+.odds-select-field select:focus-visible,
+.odds-text-input:focus-visible {
+  outline: 2px solid var(--site-accent);
+  outline-offset: 1px;
+}
+
+.odds-section {
+  padding: 14px;
+  border: 1px solid var(--site-border);
+  border-radius: 12px;
+  background: #102125;
+}
+
+.odds-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
+.odds-section-head label,
+.odds-section-head > span {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--site-fg);
+}
+
+.odds-inline-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.odds-field-status {
+  margin-top: 6px;
+  font-size: 11.5px;
+  color: var(--site-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.odds-field-status.is-ok {
+  color: #9dd4b8;
+}
+
+.odds-field-status.is-error {
+  color: #f0a4a4;
+}
+
+.odds-hand-preview {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 12px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(43, 66, 67, 0.7);
+}
+
+.odds-suit-line {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.odds-suit-sym {
+  width: 14px;
+  text-align: center;
+  font-size: 14px;
+  color: var(--site-fg);
+}
+
+.odds-suit-line.is-red .odds-suit-sym,
+.odds-picker-suit.is-red,
+.odds-card-btn.is-red,
+.odds-seg-btn.is-red,
+.odds-auc-cell.is-red,
+.odds-seat-shapes .is-red,
+.odds-hero-kicker .is-red,
+.odds-lv-name .is-red,
+.odds-mx-table th.is-red {
+  color: #e47879;
+}
+
+.odds-suit-ranks {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--site-fg);
+}
+
+.odds-card-picker {
+  display: grid;
+  gap: 6px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(43, 66, 67, 0.7);
+}
+
+.odds-picker-row {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr);
+  align-items: center;
+  gap: 6px;
+}
+
+.odds-picker-suit {
+  text-align: center;
+  font-size: 14px;
+}
+
+.odds-picker-ranks {
+  display: grid;
+  grid-template-columns: repeat(13, minmax(0, 1fr));
+  gap: 3px;
+}
+
+.odds-card-btn {
+  min-height: 28px;
+  padding: 0;
+  border: 1px solid rgba(43, 66, 67, 0.85);
+  border-radius: 5px;
+  background: #0b181b;
+  color: var(--site-fg);
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease;
+}
+
+.odds-card-btn:hover:not(:disabled) {
+  border-color: rgba(201, 161, 91, 0.65);
+}
+
+.odds-card-btn.is-selected {
+  background: var(--ivory);
+  border-color: var(--site-accent);
+  color: #121c1e;
+}
+
+.odds-card-btn.is-red.is-selected {
+  color: var(--red-suit);
+}
+
+.odds-card-btn:disabled {
+  opacity: 0.32;
+}
+
+.odds-auction-input-row {
+  display: flex;
+  gap: 8px;
+}
+
+.odds-apply-btn {
+  min-height: 36px;
+  padding: 0 14px;
+  font-size: 12px;
+  flex-shrink: 0;
+}
+
+.odds-auction-table {
+  margin-top: 10px;
+}
+
+.odds-auc-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+  padding: 8px;
+  border: 1px solid rgba(43, 66, 67, 0.7);
+  border-radius: 8px;
+  background: #0b181b;
+}
+
+.odds-auc-head {
+  padding-bottom: 4px;
+  border-bottom: 1px solid rgba(43, 66, 67, 0.65);
+  color: var(--site-muted);
+  font-size: 10.5px;
+  font-weight: 700;
+  text-align: center;
+}
+
+.odds-auc-head.is-you {
+  color: var(--site-accent);
+}
+
+.odds-auc-cell {
+  padding: 3px 4px;
+  border-radius: 5px;
+  font-size: 12px;
+  font-weight: 600;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.odds-auc-cell.is-pad,
+.odds-auc-cell.is-pass {
+  color: var(--site-muted);
+  font-weight: 500;
+}
+
+.odds-auc-cell.is-you {
+  background: rgba(201, 161, 91, 0.1);
+}
+
+.odds-auc-cell.is-next {
+  color: var(--site-accent);
+  border: 1px dashed rgba(201, 161, 91, 0.5);
+}
+
+.odds-bid-box {
+  display: grid;
+  gap: 7px;
+  margin-top: 10px;
+}
+
+.odds-target-grid {
+  display: grid;
+  gap: 8px;
+}
+
+.odds-seg-row {
+  display: flex;
+  gap: 4px;
+}
+
+.odds-seg-btn {
+  flex: 1 1 0;
+  min-height: 32px;
+  padding: 0 6px;
+  border: 1px solid var(--site-border);
+  border-radius: 7px;
+  background: #0c1a1e;
+  color: var(--site-fg);
+  font-size: 12.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.odds-seg-btn:hover:not(:disabled) {
+  border-color: rgba(201, 161, 91, 0.55);
+}
+
+.odds-seg-btn.is-selected {
+  background: var(--site-accent);
+  border-color: var(--site-accent);
+  color: var(--site-on-accent);
+}
+
+.odds-seg-btn.is-red.is-selected {
+  color: #4f1213;
+}
+
+.odds-seg-btn:disabled {
+  opacity: 0.28;
+}
+
+.odds-bid-box-actions {
+  display: grid;
+  grid-template-columns: 1.5fr 1fr 0.7fr 0.7fr;
+  gap: 6px;
+}
+
+.odds-run-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.odds-run-actions .button-primary {
+  flex: 1 1 auto;
+}
+
+.odds-progress {
+  margin-top: 10px;
+  display: grid;
+  gap: 5px;
+}
+
+.odds-progress-track {
+  height: 6px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: #0b181b;
+  border: 1px solid rgba(43, 66, 67, 0.8);
+}
+
+.odds-progress-track > span {
+  display: block;
+  height: 100%;
+  width: 0;
+  background: var(--site-accent);
+  transition: width 140ms ease;
+}
+
+.odds-progress-label {
+  color: var(--site-muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Results column */
+.odds-empty-state {
+  padding: 20px;
+  border: 1px solid var(--site-border);
+  border-radius: 12px;
+  background: #102125;
+}
+
+.odds-empty-state.is-error {
+  border-color: rgba(240, 164, 164, 0.45);
+}
+
+.odds-empty-kicker {
+  color: var(--site-muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.odds-empty-state h3 {
+  margin: 6px 0 8px;
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 21px;
+  font-weight: 500;
+}
+
+.odds-empty-state p {
+  margin: 0 0 14px;
+  color: var(--site-muted);
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+
+.odds-stale-note {
+  padding: 9px 12px;
+  border: 1px solid rgba(201, 161, 91, 0.45);
+  border-radius: 9px;
+  background: rgba(201, 161, 91, 0.08);
+  color: #e8cfa0;
+  font-size: 12px;
+}
+
+.odds-hero {
+  padding: 16px;
+  border: 1px solid rgba(201, 161, 91, 0.35);
+  border-radius: 12px;
+  background: linear-gradient(155deg, rgba(20, 44, 48, 0.96), rgba(13, 28, 32, 0.96));
+}
+
+.odds-hero-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.odds-hero-kicker {
+  color: var(--site-muted);
+  font-size: 12px;
+}
+
+.odds-hero-kicker strong {
+  color: var(--site-fg);
+}
+
+.odds-verdict {
+  font-size: 11.5px;
+  font-weight: 700;
+}
+
+.odds-verdict.is-good {
+  color: #8ee0be;
+}
+
+.odds-verdict.is-warn {
+  color: #f2c66d;
+}
+
+.odds-verdict.is-bad {
+  color: #f0a4a4;
+}
+
+.odds-hero-main {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
+
+.odds-hero-pct {
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 40px;
+  font-weight: 500;
+  line-height: 1;
+  color: var(--site-accent);
+  font-variant-numeric: tabular-nums;
+}
+
+.odds-hero-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  text-align: right;
+  font-size: 11.5px;
+  color: var(--site-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.odds-actual-note {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(43, 66, 67, 0.7);
+  font-size: 11.5px;
+  color: var(--site-muted);
+}
+
+.odds-actual-note strong {
+  color: var(--site-fg);
+}
+
+.odds-block {
+  padding: 13px 14px;
+  border: 1px solid var(--site-border);
+  border-radius: 12px;
+  background: #102125;
+}
+
+.odds-block-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.odds-block-head h4 {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--site-fg);
+}
+
+.odds-block-head > span {
+  font-size: 11px;
+  color: var(--site-muted);
+}
+
+.odds-level-list {
+  display: grid;
+  gap: 5px;
+}
+
+.odds-level-row {
+  display: grid;
+  grid-template-columns: 98px minmax(0, 1fr) 54px 48px;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: rgba(11, 24, 27, 0.65);
+  text-align: left;
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+  transition: border-color 120ms ease, background 120ms ease;
+}
+
+.odds-level-row:hover {
+  border-color: rgba(201, 161, 91, 0.4);
+}
+
+.odds-level-row.is-selected {
+  border-color: var(--site-accent);
+  background: rgba(201, 161, 91, 0.11);
+}
+
+.odds-lv-name {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.odds-lv-name strong {
+  font-size: 12.5px;
+}
+
+.odds-lv-name small {
+  color: var(--site-muted);
+  font-size: 10.5px;
+}
+
+.odds-lv-bar-track {
+  height: 7px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.odds-lv-bar-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: #5ca88a;
+}
+
+.odds-level-row.is-selected .odds-lv-bar-fill {
+  background: var(--site-accent);
+}
+
+.odds-lv-pct {
+  text-align: right;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--site-fg);
+}
+
+.odds-lv-score {
+  text-align: right;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.odds-lv-score.is-pos {
+  color: #8ee0be;
+}
+
+.odds-lv-score.is-neg {
+  color: #e49797;
+}
+
+.odds-hist {
+  display: flex;
+  align-items: flex-end;
+  gap: 5px;
+  height: 82px;
+  padding-top: 4px;
+}
+
+.odds-hist-col {
+  flex: 1 1 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  height: 100%;
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.odds-hist-val {
+  font-size: 9.5px;
+  color: var(--site-muted);
+  min-height: 12px;
+}
+
+.odds-hist-track {
+  flex: 1 1 auto;
+  width: 100%;
+  max-width: 28px;
+  display: flex;
+  align-items: flex-end;
+  background: rgba(255, 255, 255, 0.04);
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.odds-hist-bar {
+  width: 100%;
+  background: #44686a;
+  border-radius: 4px 4px 0 0;
+}
+
+.odds-hist-col.is-make .odds-hist-bar {
+  background: var(--site-accent);
+}
+
+.odds-hist-col.is-make .odds-hist-lbl {
+  color: var(--site-accent);
+  font-weight: 700;
+}
+
+.odds-hist-lbl {
+  font-size: 10.5px;
+  color: var(--site-muted);
+}
+
+.odds-mx-wrap {
+  overflow-x: auto;
+}
+
+.odds-mx-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+
+.odds-mx-table th {
+  padding: 4px 4px;
+  color: var(--site-muted);
+  font-size: 11px;
+  font-weight: 700;
+  text-align: center;
+}
+
+.odds-mx-table tbody th {
+  text-align: left;
+  white-space: nowrap;
+  color: var(--site-fg);
+  padding-right: 8px;
+}
+
+.odds-mx-table tbody th small {
+  color: var(--site-muted);
+  font-weight: 500;
+}
+
+.odds-mx-table td {
+  padding: 2px;
+}
+
+.odds-mx-cell {
+  width: 100%;
+  min-height: 28px;
+  padding: 2px 3px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  text-align: center;
+  cursor: pointer;
+  color: var(--site-fg);
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.odds-mx-cell.is-high {
+  background: rgba(92, 168, 138, 0.24);
+  color: #b7eed4;
+}
+
+.odds-mx-cell.is-mid {
+  background: rgba(201, 161, 91, 0.18);
+  color: #f0d7a2;
+}
+
+.odds-mx-cell.is-low {
+  background: rgba(180, 120, 90, 0.14);
+  color: #d6b6a5;
+}
+
+.odds-mx-cell.is-tiny {
+  color: #708889;
+}
+
+.odds-mx-cell.is-selected {
+  border-color: var(--site-accent);
+  box-shadow: inset 0 0 0 1px var(--site-accent);
+}
+
+.odds-seat-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.odds-seat-card {
+  padding: 9px 10px;
+  border: 1px solid rgba(43, 66, 67, 0.75);
+  border-radius: 9px;
+  background: #0c1a1e;
+  font-variant-numeric: tabular-nums;
+}
+
+.odds-seat-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px;
+  font-size: 11.5px;
+}
+
+.odds-seat-top span {
+  color: var(--site-muted);
+  font-size: 10px;
+}
+
+.odds-seat-val {
+  margin-top: 4px;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--site-fg);
+}
+
+.odds-seat-val small {
+  color: var(--site-muted);
+  font-weight: 500;
+}
+
+.odds-seat-sub {
+  margin-top: 3px;
+  font-size: 10.5px;
+  color: var(--site-muted);
+}
+
+.odds-seat-shapes {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 5px;
+  font-size: 11px;
+  color: var(--site-muted);
+}
+
+.odds-footnote {
+  font-size: 11px;
+  color: var(--site-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 920px) {
+  .odds-layout {
+    grid-template-columns: 1fr;
+  }
+
+  .odds-hero-meta {
+    text-align: left;
+  }
+}
+
+@media (max-width: 560px) {
+  .odds-modal {
+    width: calc(100% - 16px);
+    padding: 14px;
+  }
+
+  .odds-meta-grid,
+  .odds-seat-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .odds-level-row {
+    grid-template-columns: 84px minmax(0, 1fr) 48px 42px;
+    gap: 6px;
+  }
+
+  .odds-picker-ranks {
+    gap: 2px;
+  }
+
+  .odds-card-btn {
+    min-height: 26px;
+    font-size: 10px;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

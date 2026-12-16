@@ -557,7 +557,7 @@
       const balanced = minSuit >= 2 && maxSuit <= 5;
       const semiBalanced = minSuit >= 2 && maxSuit <= 6;
 
-      const meaningScore = (context.phase === "play" && (call.requires || call.parsedMeaning))
+      const meaningScore = ((context.phase === "play" || context.useDisclosedMeanings) && (call.requires || call.parsedMeaning))
         ? scoreParsedMeaning(call, metrics[seat], balanced, semiBalanced)
         : null;
       if (meaningScore) {
@@ -3402,6 +3402,283 @@
       : await evaluatePlay(request, dds, deadline, suitc);
   }
 
+  async function estimateContractOdds(request, dds, { onProgress, isCancelled } = {}) {
+    const started = performance.now();
+    const ownSeat = Number(request?.ownSeat);
+    if (!Number.isInteger(ownSeat) || ownSeat < 0 || ownSeat > 3) {
+      throw new Error("Own seat must be North (0), East (1), South (2), or West (3).");
+    }
+    const ownCards = Array.isArray(request?.ownCards)
+      ? [...new Set(request.ownCards.map((c) => Number(c)).filter((c) => Number.isInteger(c) && c >= 0 && c < 52))]
+      : [];
+    if (ownCards.length !== 13) {
+      throw new Error(`Own hand must contain exactly 13 distinct cards (received ${ownCards.length}).`);
+    }
+
+    const dealer = Number.isInteger(request?.dealer) ? ((request.dealer % 4) + 4) % 4 : 0;
+    const vulnerability = String(request?.vulnerability || "None");
+    const auctionLog = Array.isArray(request?.auctionLog)
+      ? request.auctionLog.filter((c) => c && ["bid", "pass", "double", "redouble"].includes(c.type))
+      : [];
+    const sampleCount = clamp(Math.round(Number(request?.sampleCount) || 48), 8, 200);
+    const seed = request?.seed ?? hashString(JSON.stringify({ ownSeat, ownCards, dealer, vulnerability, auctionLog, sampleCount }));
+    const random = mulberry32(seed);
+
+    // Strictly blind information set: ONLY ownSeat's 13 cards + public auction calls.
+    const ownSet = new Set(ownCards);
+    const unseenDeck = ALL_CARDS.filter((card) => !ownSet.has(card));
+    const hiddenSeats = [0, 1, 2, 3].filter((s) => s !== ownSeat);
+    const hasAuction = auctionLog.length > 0;
+    const simContext = {
+      phase: "bid",
+      useDisclosedMeanings: true,
+      seat: ownSeat,
+      dealer,
+      vulnerability,
+      auctionLog,
+    };
+
+    onProgress?.({ stage: "sampling", completed: 0, total: sampleCount });
+
+    let sampledWorlds = [];
+    let poolEvaluated = 0;
+    let highMatchCount = 0;
+    let maxLogL = 0;
+    let avgLogL = 0;
+
+    if (hasAuction) {
+      const poolGoal = clamp(sampleCount * 220, 4500, 14000);
+      const seen = new Set();
+      const candidates = [];
+      for (let attempt = 0; attempt < poolGoal * 2 && candidates.length < poolGoal; attempt += 1) {
+        if (attempt % 500 === 0 && isCancelled?.()) {
+          throw new Error("Odds calculation cancelled.");
+        }
+        const pool = shuffled(unseenDeck, random);
+        const world = [[], [], [], []];
+        world[ownSeat] = [...ownCards];
+        world[hiddenSeats[0]] = pool.slice(0, 13);
+        world[hiddenSeats[1]] = pool.slice(13, 26);
+        world[hiddenSeats[2]] = pool.slice(26, 39);
+        const key = worldKey(world);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const logL = auctionLogLikelihood(world, simContext);
+        candidates.push({ world, logL });
+      }
+      poolEvaluated = candidates.length;
+      maxLogL = -Infinity;
+      for (const item of candidates) {
+        if (item.logL > maxLogL) maxLogL = item.logL;
+      }
+      const tight = candidates.filter((item) => item.logL >= maxLogL - 2.2);
+      const medium = candidates.filter((item) => item.logL >= maxLogL - 4.5);
+      const loose = candidates.filter((item) => item.logL >= maxLogL - 8.0);
+      highMatchCount = tight.length;
+      const poolForDraw = tight.length >= sampleCount
+        ? tight
+        : medium.length >= sampleCount
+          ? medium
+          : loose.length >= sampleCount
+            ? loose
+            : candidates;
+
+      // Calibrated Gumbel-top-K posterior sampling without replacement over auction-matching worlds
+      const temp = 2.0;
+      const keyed = poolForDraw.map((item) => {
+        const u = Math.max(1e-12, Math.min(1 - 1e-12, random()));
+        const gumbel = -Math.log(-Math.log(u));
+        return { item, key: (item.logL - maxLogL) * temp + gumbel };
+      });
+      keyed.sort((left, right) => right.key - left.key);
+      sampledWorlds = keyed.slice(0, sampleCount).map((entry) => entry.item);
+      avgLogL = sampledWorlds.length
+        ? sampledWorlds.reduce((sum, item) => sum + item.logL, 0) / sampledWorlds.length
+        : 0;
+    } else {
+      const seen = new Set();
+      for (let attempt = 0; attempt < sampleCount * 10 && sampledWorlds.length < sampleCount; attempt += 1) {
+        const pool = shuffled(unseenDeck, random);
+        const world = [[], [], [], []];
+        world[ownSeat] = [...ownCards];
+        world[hiddenSeats[0]] = pool.slice(0, 13);
+        world[hiddenSeats[1]] = pool.slice(13, 26);
+        world[hiddenSeats[2]] = pool.slice(26, 39);
+        const key = worldKey(world);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        sampledWorlds.push({ world, logL: 0 });
+      }
+      poolEvaluated = sampledWorlds.length;
+      highMatchCount = sampledWorlds.length;
+    }
+
+    // Aggregate 5 strains x 4 declarers double-dummy trick counts across all sampled worlds
+    const trickCounts = Array.from({ length: 5 }, () =>
+      Array.from({ length: 4 }, () => Array(14).fill(0)),
+    );
+    const trickSum = Array.from({ length: 5 }, () => Array(4).fill(0));
+    const trickSqSum = Array.from({ length: 5 }, () => Array(4).fill(0));
+    const scoreSums = Array.from({ length: 5 }, () =>
+      Array.from({ length: 4 }, () => Array(8).fill(0)),
+    );
+
+    // Seat posterior hand statistics across solved worlds
+    const seatHcpLists = [[], [], [], []];
+    const seatShapeSums = [[0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]];
+
+    let solved = 0;
+    let ddsSolves = 0;
+    let pimcFallback = 0;
+    let errors = 0;
+
+    for (let i = 0; i < sampledWorlds.length; i += 1) {
+      if (isCancelled?.()) {
+        throw new Error("Odds calculation cancelled.");
+      }
+      const { world } = sampledWorlds[i];
+      let table = null;
+      if (dds) {
+        try {
+          table = await dds.calcTable(dds.toPbn(world), 5000);
+          ddsSolves += 1;
+        } catch {
+          errors += 1;
+          table = null;
+        }
+      }
+      if (!table) {
+        // Fallback: fast single-dummy simulation for each strain/declarer
+        table = Array(20).fill(0);
+        for (let denom = 0; denom < 5; denom += 1) {
+          for (let decl = 0; decl < 4; decl += 1) {
+            const tricks = simulateFromStart(world, { level: 1, denomination: denom, seat: decl }, random);
+            table[DENOMINATION_TO_DDS[denom] * 4 + decl] = tricks;
+          }
+        }
+        pimcFallback += 1;
+      }
+
+      for (let s = 0; s < 4; s += 1) {
+        const m = handMetrics(world[s]);
+        seatHcpLists[s].push(m.hcp);
+        for (let suit = 0; suit < 4; suit += 1) {
+          seatShapeSums[s][suit] += m.shape[suit];
+        }
+      }
+
+      for (let denom = 0; denom < 5; denom += 1) {
+        const ddsRow = DENOMINATION_TO_DDS[denom] * 4;
+        for (let decl = 0; decl < 4; decl += 1) {
+          const tricks = clamp(Math.round(table[ddsRow + decl] ?? 0), 0, 13);
+          trickCounts[denom][decl][tricks] += 1;
+          trickSum[denom][decl] += tricks;
+          trickSqSum[denom][decl] += tricks * tricks;
+          const vul = isSideVulnerable(vulnerability, decl);
+          for (let level = 1; level <= 7; level += 1) {
+            scoreSums[denom][decl][level] += scoreContract({ level, denomination: denom, seat: decl }, tricks, 0, vul);
+          }
+        }
+      }
+      solved += 1;
+      if (onProgress) {
+        onProgress({ stage: "solving", completed: solved, total: sampledWorlds.length });
+      }
+    }
+
+    if (solved === 0) {
+      throw new Error("Could not solve any sampled deals.");
+    }
+
+    const byStrainDeclarer = Array.from({ length: 5 }, (_, denom) =>
+      Array.from({ length: 4 }, (_, decl) => {
+        const counts = trickCounts[denom][decl];
+        const meanTricks = trickSum[denom][decl] / solved;
+        const variance = Math.max(0, (trickSqSum[denom][decl] / solved) - (meanTricks * meanTricks));
+        const stdTricks = Math.sqrt(variance);
+        const makeCounts = Array(8).fill(0);
+        const makeProb = Array(8).fill(0);
+        const expectedScore = Array(8).fill(0);
+        for (let level = 1; level <= 7; level += 1) {
+          const targetTricks = level + 6;
+          let made = 0;
+          for (let t = targetTricks; t <= 13; t += 1) made += counts[t];
+          makeCounts[level] = made;
+          makeProb[level] = made / solved;
+          expectedScore[level] = scoreSums[denom][decl][level] / solved;
+        }
+        return {
+          trickCounts: counts,
+          makeCounts,
+          makeProb,
+          meanTricks,
+          stdTricks,
+          expectedScore,
+        };
+      }),
+    );
+
+    const seatStats = [0, 1, 2, 3].map((s) => {
+      const sorted = [...seatHcpLists[s]].sort((a, b) => a - b);
+      const meanHcp = sorted.reduce((acc, v) => acc + v, 0) / sorted.length;
+      const p10 = sorted[Math.floor((sorted.length - 1) * 0.1)] ?? sorted[0] ?? 0;
+      const p90 = sorted[Math.floor((sorted.length - 1) * 0.9)] ?? sorted[sorted.length - 1] ?? 0;
+      return {
+        seat: s,
+        known: s === ownSeat,
+        meanHcp,
+        minHcp: sorted[0] ?? 0,
+        maxHcp: sorted[sorted.length - 1] ?? 0,
+        p10Hcp: p10,
+        p90Hcp: p90,
+        meanShape: seatShapeSums[s].map((sum) => sum / solved),
+      };
+    });
+
+    // Optional post-hoc full-deal double-dummy reference (NEVER touched during sampling above)
+    let actualTricks = null;
+    if (
+      Array.isArray(request?.actualHands)
+      && request.actualHands.length === 4
+      && request.actualHands.every((h) => Array.isArray(h) && h.length === 13)
+      && dds
+    ) {
+      const flat = request.actualHands.flat();
+      if (new Set(flat).size === 52) {
+        try {
+          const actualTable = await dds.calcTable(dds.toPbn(request.actualHands), 5000);
+          actualTricks = Array.from({ length: 5 }, (_, denom) =>
+            Array.from({ length: 4 }, (_, decl) => clamp(Math.round(actualTable[DENOMINATION_TO_DDS[denom] * 4 + decl] ?? 0), 0, 13)),
+          );
+        } catch {
+          actualTricks = null;
+        }
+      }
+    }
+
+    return {
+      ownSeat,
+      dealer,
+      vulnerability,
+      solved,
+      byStrainDeclarer,
+      seatStats,
+      actualTricks,
+      diagnostics: {
+        sampleCount: solved,
+        poolEvaluated,
+        highMatchCount,
+        ddsSolves,
+        pimcFallback,
+        errors,
+        avgLogL,
+        maxLogL,
+        hasAuction,
+        durationMs: Math.max(1, Math.round(performance.now() - started)),
+      },
+    };
+  }
+
   const api = {
     actionForBidId,
     auctionComplete,
@@ -3411,6 +3688,7 @@
     combineCandidates,
     computeRunningWinnerPressure,
     doubledState,
+    estimateContractOdds,
     evaluateDecision,
     handMetrics,
     inferVoids,

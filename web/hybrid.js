@@ -160,6 +160,17 @@ export class HybridSearchClient {
           resolve({ dds: this.ddsAvailable, suitc: this.suitcAvailable, error: this.error });
           return;
         }
+        if (message.type === "progress") {
+          const pending = this.pending.get(message.id);
+          if (pending?.onProgress) {
+            try {
+              pending.onProgress(message.progress);
+            } catch {
+              // Ignore progress listener errors
+            }
+          }
+          return;
+        }
         if (message.type === "result") {
           const pending = this.pending.get(message.id);
           if (!pending) return;
@@ -281,5 +292,45 @@ export class HybridSearchClient {
         board,
       });
     });
+  }
+
+  async estimateContractOdds(request, { onProgress, timeoutMs = 45000 } = {}) {
+    if (!this.worker && !this.options.enabled) {
+      const prev = this.options.enabled;
+      this.options.enabled = true;
+      try {
+        await this.init();
+      } finally {
+        this.options.enabled = prev;
+      }
+    } else {
+      await this.init();
+    }
+    const id = this.nextId++;
+    const promise = new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => {
+        this.pending.delete(id);
+        this.worker?.postMessage({ type: "cancel-odds", id });
+        reject(new Error(`Odds calculation timed out after ${Math.round(timeoutMs / 1000)} s.`));
+      }, timeoutMs);
+      this.pending.set(id, { resolve, reject, timeout, onProgress });
+      this.worker.postMessage({
+        type: "estimate-odds",
+        id,
+        request,
+      });
+    });
+    return {
+      id,
+      promise,
+      cancel: () => {
+        const pending = this.pending.get(id);
+        if (!pending) return;
+        this.pending.delete(id);
+        clearTimeout(pending.timeout);
+        this.worker?.postMessage({ type: "cancel-odds", id });
+        pending.reject(new Error("Odds calculation cancelled."));
+      },
+    };
   }
 }
