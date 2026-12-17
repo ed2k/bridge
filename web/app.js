@@ -20,6 +20,7 @@ import {
   sortHand,
 } from "./game.js";
 import { BridgeBot } from "./bot.js";
+import { DEFAULT_HYBRID_OPTIONS } from "./hybrid.js";
 import { DEFAULT_SEAT_API_URL, RemoteSeatBot, validateSeatApiBaseUrl } from "./seat-api.js";
 import { actionForBidId, bidIdForAction } from "./ben_features.js";
 import { auditAuctionExplanations } from "./explanation-audit.js";
@@ -1387,10 +1388,25 @@ function renderEngine() {
   }
 }
 
+function formatHybridSummary(options = bot.hybridOptions) {
+  if (!options.enabled) {
+    return "Hybrid off · BEN neural policy only";
+  }
+  const modules = [];
+  if (options.dds) modules.push("DDS");
+  if (options.suitc) modules.push("SuitC");
+  if (options.pimc) modules.push("PIMC");
+  if (options.search) modules.push("Search");
+  const modText = modules.length ? modules.join(" · ") : "No solvers active";
+  return `${modText} · ${options.samples} samples · ${options.timeBudgetMs} ms`;
+}
+
 function renderHybridStatus(detail = bot.hybridDetail) {
   const badge = $("#hybrid-status");
+  const modalBadge = $("#algo-modal-status");
   const statusText = $("#hybrid-detail");
-  if (!badge || !statusText) return;
+  const summaryText = $("#hybrid-summary");
+  if (!badge && !statusText) return;
   const labels = {
     idle: "Off",
     loading: "Loading",
@@ -1398,7 +1414,11 @@ function renderHybridStatus(detail = bot.hybridDetail) {
     pimc: "PIMC only",
     error: "Fallback",
   };
-  badge.textContent = labels[bot.hybridStatus] || "Loading";
+  const labelText = !bot.hybridOptions.enabled ? "Off" : (labels[bot.hybridStatus] || "Loading");
+  if (badge) badge.textContent = labelText;
+  if (modalBadge) modalBadge.textContent = labelText;
+  if (summaryText) summaryText.textContent = formatHybridSummary(bot.hybridOptions);
+  if (!statusText) return;
   if (!bot.hybridOptions.enabled) {
     statusText.textContent = "Hybrid disabled. BEN neural policy remains active when available.";
   } else if (bot.hybridStatus === "loading") {
@@ -1448,7 +1468,16 @@ function syncHybridControls() {
   $("#hybrid-weight").value = String(Math.round(options.searchWeight * 100));
   $("#hybrid-pimc-weight").value = String(Math.round(options.pimcWeight * 100));
   $("#hybrid-playouts").value = String(options.playouts);
-  $$(".research-grid input").forEach((input) => { input.disabled = !options.enabled; });
+
+  $$('[data-hybrid-sub="true"]').forEach((item) => {
+    const pimcOnly = item.dataset.hybridPimcParam === "true";
+    const disabled = !options.enabled || (pimcOnly && !options.pimc);
+    item.classList.toggle("is-disabled", disabled);
+    item.querySelectorAll("input").forEach((input) => {
+      input.disabled = disabled;
+    });
+  });
+
   updateHybridOutputs();
   renderHybridStatus();
 }
@@ -1467,6 +1496,13 @@ function applyHybridControls() {
     pimcWeight: Number($("#hybrid-pimc-weight").value) / 100,
     playouts: Number($("#hybrid-playouts").value),
   });
+  syncHybridControls();
+  renderEngine();
+  if (booted) refreshHumanSuggestion({ force: true });
+}
+
+function resetHybridDefaults() {
+  bot.setHybridOptions({ ...DEFAULT_HYBRID_OPTIONS });
   syncHybridControls();
   renderEngine();
   if (booted) refreshHumanSuggestion({ force: true });
@@ -1510,9 +1546,20 @@ function renderBiddingSystemControls() {
   }
 }
 
+function syncRemoteNsSystem() {
+  // Let the remote Seat API use its own loaded default opponent-reading system
+  // (e.g., Brill-21GF on Brill, GIB-BBO on GIB-BBO). Forcing secondary systems
+  // like BEN-21GF triggers `system-unavailable` on RAM-constrained hosts, and
+  // forcing Brill-21GF breaks GIB-BBO. Actual bid meanings/alerts are sent via
+  // the `meanings` parameter on every call.
+  remoteBot.theirSystem = "";
+  remoteBot.theirCarding = "";
+}
+
 function setBiddingSystem(system) {
   bot.setBiddingSystem(system);
   saveBiddingSystem(bot.biddingSystem);
+  syncRemoteNsSystem();
   renderBiddingSystemControls();
   renderEngine();
   if (booted) refreshHumanSuggestion({ force: true });
@@ -1583,13 +1630,12 @@ function renderOpponentControls() {
   }
 
   const cap = remoteBot.capabilities || {};
+  syncRemoteNsSystem();
   const systemsGrid = $("#remote-systems-grid");
   const hasOurSys = populateSystemSelect($("#remote-our-system"), $("#remote-our-system-wrap"), cap.playsSystems, remoteBot.ourSystem);
-  const hasTheirSys = populateSystemSelect($("#remote-their-system"), $("#remote-their-system-wrap"), cap.readsSystems, remoteBot.theirSystem);
   const hasOurCard = populateSystemSelect($("#remote-our-carding"), $("#remote-our-carding-wrap"), cap.cardings, remoteBot.ourCarding);
-  const hasTheirCard = populateSystemSelect($("#remote-their-carding"), $("#remote-their-carding-wrap"), cap.cardings, remoteBot.theirCarding);
   if (systemsGrid) {
-    systemsGrid.hidden = !(hasOurSys || hasTheirSys || hasOurCard || hasTheirCard);
+    systemsGrid.hidden = !(hasOurSys || hasOurCard);
   }
 
   const retryRow = $("#remote-retry-row");
@@ -3030,8 +3076,13 @@ function bindEvents() {
     botDecisions = [];
     renderBotLog();
   });
-  $$(".research-toggles input").forEach((input) => input.addEventListener("change", applyHybridControls));
-  $$(".research-grid input").forEach((input) => {
+  $("#open-algo-config")?.addEventListener("click", () => {
+    syncHybridControls();
+    $("#algorithm-config-dialog")?.showModal();
+  });
+  $("#algo-reset-defaults")?.addEventListener("click", resetHybridDefaults);
+  $$(".algo-toggle-list input").forEach((input) => input.addEventListener("change", applyHybridControls));
+  $$(".algo-slider-grid input").forEach((input) => {
     input.addEventListener("input", updateHybridOutputs);
     input.addEventListener("change", applyHybridControls);
   });
@@ -3066,14 +3117,8 @@ function bindEvents() {
   $("#remote-our-system").addEventListener("change", () => {
     remoteBot.configure({ ourSystem: $("#remote-our-system").value });
   });
-  $("#remote-their-system").addEventListener("change", () => {
-    remoteBot.configure({ theirSystem: $("#remote-their-system").value });
-  });
   $("#remote-our-carding").addEventListener("change", () => {
     remoteBot.configure({ ourCarding: $("#remote-our-carding").value });
-  });
-  $("#remote-their-carding").addEventListener("change", () => {
-    remoteBot.configure({ theirCarding: $("#remote-their-carding").value });
   });
 
   $$("[data-close-dialog]").forEach((button) => {

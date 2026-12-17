@@ -7,8 +7,8 @@
     <meta name="description" content="Play contract bridge against BEN-powered neural bots running privately in your browser with WebAssembly." />
     <title>Bridge Room — Play Against WASM Bots</title>
     <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg" />
-    <link rel="stylesheet" href="./styles.css?v=23" />
-    <script type="module" src="./app.js?v=23"></script>
+    <link rel="stylesheet" href="./styles.css?v=24" />
+    <script type="module" src="./app.js?v=26"></script>
   </head>
   <body>
     <div class="app-shell">
@@ -325,17 +325,9 @@
                   <span>E/W system</span>
                   <select id="remote-our-system"></select>
                 </label>
-                <label class="inline-select" id="remote-their-system-wrap" hidden>
-                  <span>Reads N/S</span>
-                  <select id="remote-their-system"></select>
-                </label>
                 <label class="inline-select" id="remote-our-carding-wrap" hidden>
                   <span>E/W carding</span>
                   <select id="remote-our-carding"></select>
-                </label>
-                <label class="inline-select" id="remote-their-carding-wrap" hidden>
-                  <span>Reads carding</span>
-                  <select id="remote-their-carding"></select>
                 </label>
               </div>
 
@@ -368,29 +360,19 @@
             <p class="research-status" id="bidding-system-detail">Loading <code>brill_minus.tdsl</code>…</p>
           </section>
 
-          <details class="panel research-panel" open>
-            <summary>
-              <span><span class="eyebrow">Private research</span><strong>Hybrid engine</strong></span>
+          <section class="panel algo-panel">
+            <div class="panel-heading compact">
+              <div>
+                <span class="eyebrow">Local bot engine</span>
+                <h2>Algorithm config</h2>
+              </div>
               <span class="live-badge" id="hybrid-status">Loading</span>
-            </summary>
-            <p class="research-note">Compare BEN-only decisions with sampled-deal DDS, SuitC single-suit combinations, PIMC rollouts, and bounded auction/card search. Slow solver calls time out cleanly; everything runs locally.</p>
-            <div class="research-toggles">
-              <label><input id="hybrid-enabled" type="checkbox" checked> Hybrid</label>
-              <label><input id="hybrid-dds" type="checkbox" checked> DDS</label>
-              <label><input id="hybrid-suitc" type="checkbox" checked> SuitC</label>
-              <label><input id="hybrid-pimc" type="checkbox" checked> PIMC</label>
-              <label><input id="hybrid-search" type="checkbox" checked> Search</label>
             </div>
-            <div class="research-grid">
-              <label><span>Samples <output id="hybrid-samples-value">8</output></span><input id="hybrid-samples" type="range" min="1" max="16" step="1" value="8"></label>
-              <label><span>Candidates <output id="hybrid-candidates-value">6</output></span><input id="hybrid-candidates" type="range" min="1" max="8" step="1" value="6"></label>
-              <label><span>Budget <output id="hybrid-budget-value">1200 ms</output></span><input id="hybrid-budget" type="range" min="200" max="5000" step="100" value="1200"></label>
-              <label><span>Search weight <output id="hybrid-weight-value">85%</output></span><input id="hybrid-weight" type="range" min="0" max="100" step="5" value="85"></label>
-              <label><span>PIMC mix <output id="hybrid-pimc-weight-value">10%</output></span><input id="hybrid-pimc-weight" type="range" min="0" max="100" step="5" value="10"></label>
-              <label><span>Playouts <output id="hybrid-playouts-value">1</output></span><input id="hybrid-playouts" type="range" min="1" max="4" step="1" value="1"></label>
+            <p class="algo-summary" id="hybrid-summary">DDS · SuitC · PIMC · Search · 20 samples · 1200 ms</p>
+            <div class="bidding-system-actions">
+              <button class="button button-secondary algo-open-btn" id="open-algo-config" type="button">Configure algorithm</button>
             </div>
-            <p class="research-status" id="hybrid-detail">DDS &amp; SuitC workers warming…</p>
-          </details>
+          </section>
 
           <section class="panel bot-log-panel">
             <div class="panel-heading compact">
@@ -967,6 +949,141 @@
               <button class="button button-primary" id="tdsl-save-btn" type="button">Save local edit</button>
             </div>
           </div>
+        </div>
+      </div>
+    </dialog>
+
+    <dialog class="modal algo-modal" id="algorithm-config-dialog" aria-labelledby="algo-dialog-title">
+      <div class="modal-heading">
+        <div>
+          <span class="eyebrow">Local bot engine · Browser WebAssembly</span>
+          <h2 id="algo-dialog-title">Algorithm configuration</h2>
+        </div>
+        <div class="algo-head-right">
+          <span class="live-badge" id="algo-modal-status">Loading</span>
+          <button class="icon-button" type="button" data-close-dialog="algorithm-config-dialog" aria-label="Close algorithm configuration">×</button>
+        </div>
+      </div>
+
+      <p class="algo-intro">Tune how the local browser bot blends its neural policy with WebAssembly double-dummy solvers and search. Hidden hands are always sampled from visible cards and the auction only—never from the real unseen deal.</p>
+
+      <div class="algo-body">
+        <section class="algo-section" aria-labelledby="algo-modules-heading">
+          <div class="algo-section-head">
+            <h3 id="algo-modules-heading">Solver &amp; search modules</h3>
+            <span>Enable or disable individual stages of the local decision pipeline</span>
+          </div>
+          <div class="algo-toggle-list">
+            <label class="algo-toggle-item algo-toggle-master">
+              <input id="hybrid-enabled" type="checkbox" checked />
+              <span class="algo-toggle-copy">
+                <strong>Hybrid solver pipeline</strong>
+                <span>Master switch for local search and WebAssembly solvers. Turn off to use the fast BEN neural policy alone (plus Brill minus TDSL rules during bidding) with zero solver wait time.</span>
+              </span>
+            </label>
+
+            <label class="algo-toggle-item" data-hybrid-sub="true">
+              <input id="hybrid-dds" type="checkbox" checked />
+              <span class="algo-toggle-copy">
+                <strong>DDS — Double-Dummy Solver</strong>
+                <span>Runs the local WebAssembly double-dummy solver on sampled hidden-hand deals to compute exact trick counts for each candidate bid or card play.</span>
+              </span>
+            </label>
+
+            <label class="algo-toggle-item" data-hybrid-sub="true">
+              <input id="hybrid-suitc" type="checkbox" checked />
+              <span class="algo-toggle-copy">
+                <strong>SuitC — Single-suit combinations</strong>
+                <span>Invokes the exact single-suit WASM solver during declarer play to evaluate finesses, safety plays, and percentage suit breaks, blending them into card selection.</span>
+              </span>
+            </label>
+
+            <label class="algo-toggle-item" data-hybrid-sub="true">
+              <input id="hybrid-pimc" type="checkbox" checked />
+              <span class="algo-toggle-copy">
+                <strong>PIMC — Monte Carlo playouts</strong>
+                <span>Runs fast Perfect Information Monte Carlo trick rollouts on sampled worlds alongside DDS, and acts as an automatic fallback whenever DDS is unavailable.</span>
+              </span>
+            </label>
+
+            <label class="algo-toggle-item" data-hybrid-sub="true">
+              <input id="hybrid-search" type="checkbox" checked />
+              <span class="algo-toggle-copy">
+                <strong>Bounded search reranking</strong>
+                <span>Scores multiple top neural candidates with the active solvers and reranks them by expected tricks instead of accepting the raw top neural choice.</span>
+              </span>
+            </label>
+          </div>
+        </section>
+
+        <section class="algo-section" aria-labelledby="algo-params-heading">
+          <div class="algo-section-head">
+            <h3 id="algo-params-heading">Sampling &amp; blending parameters</h3>
+            <span>Adjust strength versus response time per turn</span>
+          </div>
+          <div class="algo-slider-grid">
+            <label class="algo-slider-item" data-hybrid-sub="true">
+              <span class="algo-slider-top">
+                <strong>Sampled deals</strong>
+                <output id="hybrid-samples-value">20</output>
+              </span>
+              <input id="hybrid-samples" type="range" min="1" max="32" step="1" value="20" />
+              <span class="algo-slider-desc">Number of consistent hidden-hand deals generated from visible cards and auction constraints per turn. Higher values give steadier estimates at extra CPU cost.</span>
+            </label>
+
+            <label class="algo-slider-item" data-hybrid-sub="true">
+              <span class="algo-slider-top">
+                <strong>Candidates evaluated</strong>
+                <output id="hybrid-candidates-value">6</output>
+              </span>
+              <input id="hybrid-candidates" type="range" min="1" max="12" step="1" value="6" />
+              <span class="algo-slider-desc">Maximum number of top neural bids or plays sent to the solvers each turn. Raising this checks more tactical alternatives but takes longer.</span>
+            </label>
+
+            <label class="algo-slider-item" data-hybrid-sub="true">
+              <span class="algo-slider-top">
+                <strong>Time budget</strong>
+                <output id="hybrid-budget-value">1200 ms</output>
+              </span>
+              <input id="hybrid-budget" type="range" min="200" max="5000" step="100" value="1200" />
+              <span class="algo-slider-desc">Soft per-turn time cap for local solver work. Complex positions stop cleanly at the budget without freezing the table.</span>
+            </label>
+
+            <label class="algo-slider-item" data-hybrid-sub="true">
+              <span class="algo-slider-top">
+                <strong>Search weight</strong>
+                <output id="hybrid-weight-value">78%</output>
+              </span>
+              <input id="hybrid-weight" type="range" min="0" max="100" step="1" value="78" />
+              <span class="algo-slider-desc">Blend ratio between solver/search value and raw BEN neural probability. Higher trusts DDS, SuitC, and PIMC more; 0% follows pure neural priors.</span>
+            </label>
+
+            <label class="algo-slider-item" data-hybrid-sub="true" data-hybrid-pimc-param="true">
+              <span class="algo-slider-top">
+                <strong>PIMC mix</strong>
+                <output id="hybrid-pimc-weight-value">10%</output>
+              </span>
+              <input id="hybrid-pimc-weight" type="range" min="0" max="100" step="5" value="10" />
+              <span class="algo-slider-desc">Share of the solver score taken from PIMC Monte Carlo playouts versus exact DDS double-dummy results when both are active.</span>
+            </label>
+
+            <label class="algo-slider-item" data-hybrid-sub="true" data-hybrid-pimc-param="true">
+              <span class="algo-slider-top">
+                <strong>PIMC playouts</strong>
+                <output id="hybrid-playouts-value">1</output>
+              </span>
+              <input id="hybrid-playouts" type="range" min="1" max="4" step="1" value="1" />
+              <span class="algo-slider-desc">Number of Monte Carlo trick-playout simulations run per sampled deal when PIMC is enabled.</span>
+            </label>
+          </div>
+        </section>
+      </div>
+
+      <div class="algo-footer">
+        <p class="algo-status-line" id="hybrid-detail">DDS &amp; SuitC workers warming…</p>
+        <div class="algo-footer-actions">
+          <button class="button button-quiet" id="algo-reset-defaults" type="button">Reset defaults</button>
+          <button class="button button-primary" type="button" data-close-dialog="algorithm-config-dialog">Done</button>
         </div>
       </div>
     </dialog>

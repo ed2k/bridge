@@ -249,6 +249,7 @@ export class RemoteSeatBot {
     this.status = "idle"; // "idle" | "checking" | "ready" | "error"
     this.error = null;
     this.capabilities = null;
+    this.unavailableSystems = new Set();
     this.lastTransport = "direct-browser";
     this.serverConfig = {
       proxyAvailable: false,
@@ -328,6 +329,7 @@ export class RemoteSeatBot {
       if (nextUrl !== this.baseUrl) {
         this.baseUrl = nextUrl;
         this.capabilities = null;
+        this.unavailableSystems.clear();
         if (this.status === "ready" || this.status === "error") {
           this.status = "idle";
           this.error = null;
@@ -441,7 +443,11 @@ export class RemoteSeatBot {
       }
 
       if (!response.ok) {
-        const detail = data && typeof data.error === "string" ? data.error : `HTTP ${response.status} ${response.statusText || ""}`.trim();
+        const errorCode = data && typeof data.error === "string" ? data.error : "";
+        const errorMsg = data && typeof data.message === "string" ? data.message.trim() : "";
+        const detail = errorCode
+          ? (errorMsg ? `${errorCode} — ${errorMsg}` : errorCode)
+          : `HTTP ${response.status} ${response.statusText || ""}`.trim();
         throw makeRemoteError(`Seat API ${action} failed: ${detail}`, {
           action,
           method: "GET",
@@ -449,6 +455,8 @@ export class RemoteSeatBot {
           proxyPath,
           transport: data?.transport || transport,
           httpStatus: data?.upstreamStatus ?? response.status,
+          errorCode,
+          errorMessage: errorMsg,
           contentType: data?.contentType || contentType,
           responseBody: data?.bodySnippet ?? bodySnippet,
           durationMs: elapsedSince(started),
@@ -593,11 +601,10 @@ export class RemoteSeatBot {
       }
 
       this.capabilities = probed.capabilities || {};
+      this.unavailableSystems.clear();
       const defaults = this.capabilities.defaults || {};
       if (!this.ourSystem && defaults.ourSystem) this.ourSystem = String(defaults.ourSystem);
-      if (!this.theirSystem && defaults.theirSystem) this.theirSystem = String(defaults.theirSystem);
       if (!this.ourCarding && defaults.ourCarding) this.ourCarding = String(defaults.ourCarding);
-      if (!this.theirCarding && defaults.theirCarding) this.theirCarding = String(defaults.theirCarding);
       this.setStatus("ready", null);
       return this.capabilities;
     } catch (error) {
@@ -610,10 +617,20 @@ export class RemoteSeatBot {
     const params = {};
     const cap = this.capabilities;
     if (!cap) return params;
-    if (Array.isArray(cap.playsSystems) && cap.playsSystems.includes(this.ourSystem)) {
+    if (
+      this.ourSystem &&
+      !this.unavailableSystems.has(`our:${this.ourSystem}`) &&
+      Array.isArray(cap.playsSystems) &&
+      cap.playsSystems.includes(this.ourSystem)
+    ) {
       params.ourSystem = this.ourSystem;
     }
-    if (Array.isArray(cap.readsSystems) && cap.readsSystems.includes(this.theirSystem)) {
+    if (
+      this.theirSystem &&
+      !this.unavailableSystems.has(`their:${this.theirSystem}`) &&
+      Array.isArray(cap.readsSystems) &&
+      cap.readsSystems.includes(this.theirSystem)
+    ) {
       params.theirSystem = this.theirSystem;
     }
     if (Array.isArray(cap.cardings) && cap.cardings.includes(this.ourCarding)) {
@@ -623,6 +640,35 @@ export class RemoteSeatBot {
       params.theirCarding = this.theirCarding;
     }
     return params;
+  }
+
+  async requestActionWithSystemFallback(action, params, { signal } = {}) {
+    try {
+      return await this.requestEndpoint(action, params, { signal });
+    } catch (error) {
+      const code = String(error?.debug?.errorCode || "").toLowerCase();
+      const msg = String(error?.message || "").toLowerCase();
+      const isSystemUnavailable = code === "system-unavailable" || msg.includes("system-unavailable");
+      const isTheirSystemRejected = msg.includes("theirsystem") && msg.includes("not one this server reads");
+
+      if ((isSystemUnavailable || isTheirSystemRejected) && params.theirSystem) {
+        this.unavailableSystems.add(`their:${params.theirSystem}`);
+        this.theirSystem = "";
+        const retryParams = { ...params };
+        delete retryParams.theirSystem;
+        return this.requestActionWithSystemFallback(action, retryParams, { signal });
+      }
+
+      if (isSystemUnavailable && params.ourSystem) {
+        this.unavailableSystems.add(`our:${params.ourSystem}`);
+        this.ourSystem = "";
+        const retryParams = { ...params };
+        delete retryParams.ourSystem;
+        return this.requestActionWithSystemFallback(action, retryParams, { signal });
+      }
+
+      throw error;
+    }
   }
 
   async bid(context) {
@@ -650,7 +696,7 @@ export class RemoteSeatBot {
     );
     if (meanings) params.meanings = meanings;
 
-    const { data, debug } = await this.requestEndpoint("bid", params, { signal });
+    const { data, debug } = await this.requestActionWithSystemFallback("bid", params, { signal });
     if (this.status !== "ready") this.setStatus("ready", null);
 
     const action = parseSeatBid(data.bid);
@@ -782,7 +828,7 @@ export class RemoteSeatBot {
     );
     if (meanings) params.meanings = meanings;
 
-    const { data, debug } = await this.requestEndpoint(actionName, params, { signal });
+    const { data, debug } = await this.requestActionWithSystemFallback(actionName, params, { signal });
     if (this.status !== "ready") this.setStatus("ready", null);
 
     const card = parseSeatCard(data.card);
