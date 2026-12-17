@@ -1984,10 +1984,39 @@
       if (bestWinner != null) return bestWinner;
       return sorted[sorted.length - 1];
     }
+    const leadSuit = cardSuit(trick[0].card);
+    const isVoidInLead = !legal.some((c) => cardSuit(c) === leadSuit);
+    const pickSafeDiscard = (pool) => {
+      const nonTrumpPool = pool.filter((c) => cardSuit(c) !== trump);
+      const candidates = nonTrumpPool.length ? nonTrumpPool : pool;
+      if (candidates.length <= 1) return candidates[0] ?? pool[0];
+      const bySuit = [[], [], [], []];
+      for (const c of candidates) bySuit[cardSuit(c)].push(c);
+      let bestCard = candidates[0];
+      let bestPenalty = Infinity;
+      for (let s = 0; s < 4; s += 1) {
+        const cards = bySuit[s];
+        if (!cards.length) continue;
+        const low = cards[0];
+        const highRank = cardRank(cards[cards.length - 1]);
+        // Protect short honors / doubleton entries (e.g., Ax, Kx, Qxx) over idle losing suits.
+        const guardPenalty = (highRank === 14 && cards.length <= 2) ? 40
+          : (highRank >= 13 && cards.length <= 2) ? 30
+            : (highRank >= 12 && cards.length <= 3) ? 18
+              : 0;
+        const penalty = guardPenalty + cardRank(low);
+        if (penalty < bestPenalty) {
+          bestPenalty = penalty;
+          bestCard = low;
+        }
+      }
+      return bestCard;
+    };
     const winner = trickWinner(trick, trump);
-    if (winner % 2 === seat % 2) return sorted[0];
+    if (winner % 2 === seat % 2) return isVoidInLead ? pickSafeDiscard(sorted) : sorted[0];
     const winning = sorted.filter((c) => trickWinner([...trick, { seat, card: c }], trump) === seat);
     if (winning.length) return winning[0];
+    if (isVoidInLead) return pickSafeDiscard(sorted);
     const nonTrump = sorted.filter((c) => cardSuit(c) !== trump);
     return nonTrump[0] ?? sorted[0];
   }
@@ -2334,7 +2363,10 @@
     const declarer = context.declarer;
     const dummy = (declarer + 2) % 4;
     const basePlayed = publicPlayedCards(context);
-    const maxWorlds = Math.min(samples.length, samples[0]?.exact ? 12 : 10);
+    const maxWorlds = Math.min(
+      samples.length,
+      samples[0]?.exact ? (futureTricks <= 5 ? 24 : 12) : 10,
+    );
     const worldPool = samples.length <= maxWorlds
       ? samples
       : Array.from({ length: maxWorlds }, (_, i) => samples[Math.floor((i * samples.length) / maxWorlds)]);
@@ -2345,20 +2377,26 @@
       const groups = new Map();
       let completedWorlds = 0;
       const cSuit = cardSuit(contender.card);
-      const isLeadingTrick = (context.trick || []).length === 0;
+      const currentTrickLen = (context.trick || []).length;
+      const partnerPlaysInTrick = currentTrickLen <= 1;
+      const trickLeadSuit = currentTrickLen === 0 ? cSuit : cardSuit(context.trick[0].card);
       const partnerSeat = (context.seat + 2) % 4;
       const partnerHand = context.visibleHands?.[partnerSeat] || [];
-      const partnerLegalInLead = isLeadingTrick
-        ? partnerHand.filter((card) => cardSuit(card) === cSuit)
+      const partnerInSuit = partnerPlaysInTrick
+        ? partnerHand.filter((card) => cardSuit(card) === trickLeadSuit)
         : [];
-      const partnerDistinctCount = partnerLegalInLead.length > 1
+      // When partner is void in the led suit, all cards in partnerHand are legal discards (critical for squeezes/unblocking).
+      const partnerLegalInTrick = partnerPlaysInTrick
+        ? (partnerInSuit.length > 0 ? partnerInSuit : partnerHand)
+        : [];
+      const partnerDistinctCount = partnerLegalInTrick.length > 1
         ? selectDistinctCandidates(
-            partnerLegalInLead.map((card) => ({ card, score: 0.5 })),
+            partnerLegalInTrick.map((card) => ({ card, score: 0.5 })),
             13,
             { ...context, seat: partnerSeat },
           ).length
         : 0;
-      const stopAtPartner = isLeadingTrick && partnerDistinctCount >= 2;
+      const stopAtPartner = partnerPlaysInTrick && partnerDistinctCount >= 2;
 
       for (const sample of worldPool) {
         if (performance.now() >= deadline) break;
@@ -2759,7 +2797,7 @@
           random,
         });
         ddsSolves += twoPly.ddsSolves;
-        if (twoPly.results.size >= 2) {
+        if (twoPly.results.size >= 2 && twoPly.results.size === contenders.length) {
           twoPlyUsed = true;
           rawEvaluated = rawEvaluated.map((item) => {
             const tp = twoPly.results.get(item.card);

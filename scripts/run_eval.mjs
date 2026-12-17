@@ -223,7 +223,7 @@ const suitcBridge = new globalThis.SuitCBridgeCore.SuitCBridge({
 });
 await suitcBridge.init();
 
-const tdsl = new TdslBidder({ url: new URL("assets/systems/brill_jps_diff.tdsl", WEB_BASE_URL).href });
+const tdsl = new TdslBidder({ url: new URL("assets/systems/brill_minus.tdsl", WEB_BASE_URL).href });
 await tdsl.init();
 
 const ben = new BenEngine({ baseURL: WEB_BASE_URL });
