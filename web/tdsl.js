@@ -994,23 +994,37 @@ export function evaluateTdslTree(tree, context) {
 
   const top = winners[0];
   const durationMs = Math.max(1, Math.round(performance.now() - started));
-  const brillExp = buildBrillTdslExplanation(node, top, pathTokens);
-
-  const action = {
-    ...top.action,
-    explanation: brillExp.explanation,
-    ...(brillExp.requires ? { requires: brillExp.requires } : {}),
-    ...(brillExp.means ? { means: brillExp.means } : {}),
-    ...(brillExp.alert ? { alert: true } : {}),
-    ruleSet: brillExp.ruleSet,
+  const buildActionForRule = (rule) => {
+    const exp = buildBrillTdslExplanation(node, rule, pathTokens);
+    return {
+      exp,
+      action: {
+        ...rule.action,
+        explanation: exp.explanation,
+        ...(exp.requires ? { requires: exp.requires } : {}),
+        ...(exp.means ? { means: exp.means } : {}),
+        ...(exp.alert ? { alert: true } : {}),
+        ruleSet: exp.ruleSet,
+      },
+    };
   };
+  const { exp: brillExp, action } = buildActionForRule(top);
 
-  const candidates = winners.slice(0, 4).map((rule) => ({
-    id: bidIdForAction(rule.action),
-    action: rule.action,
-    score: rule.priority,
-    ruleId: rule.ruleId,
-  }));
+  const candidates = winners.slice(0, 4).map((rule) => {
+    const built = rule === top ? { exp: brillExp, action } : buildActionForRule(rule);
+    return {
+      id: bidIdForAction(rule.action),
+      action: built.action,
+      score: rule.priority,
+      priority: rule.priority,
+      ruleId: rule.ruleId,
+      isCatchAll: (rule.conditions || []).length === 0,
+      alert: Boolean(built.exp.alert),
+      requires: built.exp.requires,
+      means: built.exp.means,
+      explanation: built.exp.explanation,
+    };
+  });
 
   return {
     matched: true,
@@ -1018,8 +1032,10 @@ export function evaluateTdslTree(tree, context) {
     pathTokens,
     ruleId: top.ruleId,
     priority: top.priority,
+    isCatchAll: (top.conditions || []).length === 0,
     conditions: top.conditions.map((c) => c.raw),
     action,
+    candidates,
     decision: {
       phase: "bid",
       stage: "auction",

@@ -962,10 +962,22 @@
       } else if (call.type === "double") {
         if (!meaningScore?.handled) {
           const isOneLevelTko = highest && highest.denomination < 4 && highest.level === 1 && bidsBySeat[seat].length === 0;
+          const isHighSuitPenalty = highest && highest.denomination < 4 && highest.level >= 4;
           if (isOneLevelTko) {
             if (hcp < 12) logL -= (12 - hcp) * 0.8;
             if (shape[highest.denomination] >= 4) logL -= 1.4;
             else if (shape[highest.denomination] === 3) logL -= 0.4;
+          } else if (isHighSuitPenalty) {
+            // Penalty double of a 4+ level suit contract shows either a trump stack (4+ trumps, even with modest HCP)
+            // or strong high-card defensive tricks (11+ HCP). Do not hallucinate 11+ HCP when doubler holds 4+ trumps.
+            const trumps = shape[highest.denomination];
+            if (trumps >= 5) {
+              logL += 1.8;
+            } else if (trumps === 4) {
+              logL += 1.1;
+            } else if (hcp < 11) {
+              logL -= (11 - hcp) * 0.55;
+            }
           } else {
             if (hcp < 11) logL -= (11 - hcp) * 0.55;
             if (highest && highest.denomination < 4 && highest.level <= 2 && shape[highest.denomination] >= 4) {
@@ -1636,6 +1648,18 @@
     return score;
   }
 
+  const IMP_THRESHOLDS = [
+    20, 50, 90, 130, 170, 220, 270, 320, 370, 430, 500, 600,
+    750, 900, 1100, 1300, 1500, 1750, 2000, 2250, 2500, 3000, 3500, 4000,
+  ];
+
+  function scoreToImps(diff) {
+    const abs = Math.abs(diff);
+    let imps = 0;
+    while (imps < IMP_THRESHOLDS.length && abs >= IMP_THRESHOLDS[imps]) imps += 1;
+    return diff < 0 ? -imps : imps;
+  }
+
   function actionForBidId(id) {
     if (id === 2) return { type: "pass" };
     if (id === 3) return { type: "double" };
@@ -1685,40 +1709,120 @@
     return ids;
   }
 
+  function estimatePartnerHcpFromCalls(calls, seat) {
+    const partnerSeat = (seat + 2) % 4;
+    const pBids = calls.filter((c) => c.seat === partnerSeat && c.type === "bid");
+    if (!pBids.length) {
+      const pDbl = calls.some((c) => c.seat === partnerSeat && c.type === "double");
+      return pDbl ? 13 : 7;
+    }
+    const first = pBids[0];
+    const last = pBids[pBids.length - 1];
+    let est = 12;
+    if (first.level === 2 && first.denomination === 0) est = 22;
+    else if (first.level === 2 && first.denomination === 4) est = 20;
+    else if (first.level === 1 && first.denomination === 4) est = 16;
+    else if (first.level === 1) est = 13;
+    else if (first.level === 2 && first.denomination >= 1 && first.denomination <= 3) est = 8;
+    else if (first.level >= 3) est = 9;
+    if (pBids.length >= 2) est = Math.max(est, 12 + Math.min(4, last.level));
+    return est;
+  }
+
   function chooseHeuristicBid(hand, seat, auctionLog, random) {
     const { hcp, shape } = handMetrics(hand);
     const calls = (auctionLog || []).filter((call) => ["bid", "pass", "double", "redouble"].includes(call.type));
     const highest = [...calls].reverse().find((call) => call.type === "bid") || null;
     const legal = legalBidIds(auctionLog, seat);
+    const isBalanced = Math.max(...shape) <= 5 && Math.min(...shape) >= 2;
+
     if (!highest) {
-      if (hcp >= 15 && hcp <= 17 && Math.max(...shape) <= 5 && Math.min(...shape) >= 2) return actionForBidId(9);
+      if (hcp >= 15 && hcp <= 17 && isBalanced) return actionForBidId(9);
       if (hcp >= 12) {
         const major = shape[3] >= 5 ? 3 : shape[2] >= 5 ? 2 : -1;
         if (major >= 0) return actionForBidId(5 + major);
-        return actionForBidId(shape[0] >= 4 ? 5 : 6);
+        return actionForBidId(shape[0] >= 4 && shape[0] >= shape[1] ? 5 : 6);
       }
       return { type: "pass" };
     }
 
-    const partner = highest.seat % 2 === seat % 2;
-    if (partner) {
-      const support = hcp + Math.max(0, shape[highest.denomination] - 3);
-      const targetLevel = support >= 33 ? 6 : support >= 28 ? 5 : support >= 23 ? 4 : support >= 19 ? 3 : support >= 14 ? 2 : 1;
-      if (targetLevel > highest.level && hcp >= 6) {
-        const denomination = highest.denomination;
-        return actionForBidId(5 + (targetLevel - 1) * 5 + denomination);
+    const partnerHighest = highest.seat % 2 === seat % 2;
+    const estPartnerHcp = estimatePartnerHcpFromCalls(calls, seat);
+    const combinedHcp = hcp + estPartnerHcp;
+
+    if (partnerHighest) {
+      const denom = highest.denomination;
+      if (denom === 4) {
+        // Raising partner's NT bid
+        if (highest.level === 1 && combinedHcp >= 25 && legal.includes(5 + 2 * 5 + 4)) return actionForBidId(5 + 2 * 5 + 4);
+        if (highest.level === 2 && combinedHcp >= 25 && legal.includes(5 + 2 * 5 + 4)) return actionForBidId(5 + 2 * 5 + 4);
+        if (highest.level <= 3 && combinedHcp >= 33 && legal.includes(5 + 5 * 5 + 4)) return actionForBidId(5 + 5 * 5 + 4);
+        return { type: "pass" };
+      }
+      const trumpLen = shape[denom] || 0;
+      const fitPoints = trumpLen >= 3 ? combinedHcp + (trumpLen - 3) * 2 + (Math.min(...shape) === 0 ? 3 : Math.min(...shape) === 1 ? 2 : 0) : 0;
+      const isMajor = denom === 2 || denom === 3;
+      if (trumpLen >= 3 && hcp >= 6) {
+        const gameLevel = isMajor ? 4 : 5;
+        let targetLevel = highest.level;
+        if (fitPoints >= 33 && highest.level < 6) targetLevel = 6;
+        else if (fitPoints >= (isMajor ? 25 : 28) && highest.level < gameLevel) targetLevel = gameLevel;
+        else if (fitPoints >= 22 && highest.level < 3) targetLevel = 3;
+        else if (fitPoints >= 19 && highest.level < 2) targetLevel = 2;
+        if (targetLevel > highest.level) {
+          const id = 5 + (targetLevel - 1) * 5 + denom;
+          if (legal.includes(id)) return actionForBidId(id);
+        }
+      } else if (highest.level <= 2 && combinedHcp >= 25 && isBalanced && legal.includes(5 + 2 * 5 + 4)) {
+        return actionForBidId(5 + 2 * 5 + 4);
       }
       return { type: "pass" };
     }
 
-    if (hcp >= 15) {
-      let suit = shape.indexOf(Math.max(...shape));
-      if (suit === 4) suit = 3;
-      const level = hcp >= 22 ? 2 : 1;
-      const id = 5 + (level - 1) * 5 + suit;
-      if (legal.includes(id)) return actionForBidId(id);
+    // Opponent holds highest bid
+    const oppTrumpLen = highest.denomination < 4 ? (shape[highest.denomination] || 0) : 0;
+    const doubled = doubledState(auctionLog);
+    const lastNonPass = [...calls].reverse().find((c) => c.type !== "pass") || null;
+    // Partner's double of an opponent suit bid at the 1-3 level is takeout: pull unless holding 4+ trumps.
+    if (
+      doubled === 1
+      && highest.level <= 3
+      && highest.denomination < 4
+      && lastNonPass?.type === "double"
+      && lastNonPass.seat === (seat + 2) % 4
+      && oppTrumpLen < 4
+    ) {
+      let bestUnbid = -1;
+      for (let s = 0; s < 4; s += 1) {
+        if (s === highest.denomination) continue;
+        if (bestUnbid < 0 || shape[s] > shape[bestUnbid] || (shape[s] === shape[bestUnbid] && s > bestUnbid)) {
+          bestUnbid = s;
+        }
+      }
+      if (bestUnbid >= 0) {
+        const lvl = bestUnbid > highest.denomination ? highest.level : highest.level + 1;
+        const id = 5 + (lvl - 1) * 5 + bestUnbid;
+        if (lvl <= 4 && legal.includes(id)) return actionForBidId(id);
+      }
     }
-    if (hcp >= 18 && legal.includes(3) && random() < 0.25) return { type: "double" };
+    if (highest.level >= 4 && legal.includes(3)) {
+      if ((oppTrumpLen >= 4 && hcp >= 11) || (highest.level >= 5 && hcp >= 14) || hcp >= 17) {
+        return { type: "double" };
+      }
+      return { type: "pass" };
+    }
+    if (hcp >= 14 && highest.level <= 2) {
+      let bestSuit = 0;
+      for (let s = 1; s < 4; s += 1) {
+        if (shape[s] > shape[bestSuit]) bestSuit = s;
+      }
+      if (shape[bestSuit] >= 5) {
+        const lvl = bestSuit > highest.denomination ? highest.level : highest.level + 1;
+        const id = 5 + (lvl - 1) * 5 + bestSuit;
+        if (lvl <= 3 && legal.includes(id)) return actionForBidId(id);
+      }
+    }
+    if (hcp >= 16 && highest.level <= 3 && legal.includes(3) && random() < 0.25) return { type: "double" };
     return { type: "pass" };
   }
 
@@ -1739,8 +1843,17 @@
     }
     const highest = [...log].reverse().find((call) => call.type === "bid") || null;
     if (!highest) return { contract: null, declarerTricks: null, log };
+    const declaringSide = highest.seat % 2;
+    const firstDenomBid = log.find(
+      (call) => call.type === "bid" && call.seat % 2 === declaringSide && call.denomination === highest.denomination,
+    );
+    const declarerSeat = firstDenomBid ? firstDenomBid.seat : highest.seat;
     const doubled = doubledState(log);
-    return { contract: { level: highest.level, denomination: highest.denomination, seat: highest.seat }, doubled, log };
+    return {
+      contract: { level: highest.level, denomination: highest.denomination, seat: declarerSeat },
+      doubled,
+      log,
+    };
   }
 
   function normalizeScores(candidates) {
@@ -3261,7 +3374,7 @@
     const { context, options } = request;
     const started = performance.now();
     const random = mulberry32(request.seed ?? hashString(JSON.stringify(context)));
-    const samples = sampleWorlds({ ...context, phase: "bid" }, options, random);
+    const samples = sampleWorlds({ ...context, phase: "bid", useDisclosedMeanings: true }, options, random);
     const legalSet = new Set(legalBidIds(context.auctionLog, context.seat));
     const filteredCandidates = request.candidates.filter((candidate) => legalSet.has(candidate.id));
     const activePool = filteredCandidates.length ? filteredCandidates : request.candidates;
@@ -3269,8 +3382,21 @@
     const highestBid = [...calls].reverse().find((call) => call.type === "bid") || null;
     const actorHand = context.visibleHands?.[context.seat] || [];
     const actorMetrics = actorHand.length ? handMetrics(actorHand) : null;
-    const candidates = activePool.slice(0, clamp(options.candidateCount || 3, 1, 8));
-    if (legalSet.has(3) && highestBid && highestBid.seat % 2 !== context.seat % 2 && highestBid.level >= 4 && actorMetrics && !candidates.some((c) => c.id === 3)) {
+    const restrictedPool = Boolean(request.restrictedPool);
+    let candidates;
+    if (restrictedPool) {
+      candidates = activePool.slice(0, clamp(activePool.length, 1, 8));
+    } else {
+      const bidCap = clamp(Math.min(Number(options.candidateCount) || 4, 4), 1, 4);
+      const rawTop = activePool.slice(0, bidCap);
+      const topScore = Number(rawTop[0]?.score) || 0;
+      // Prune ultra-low neural probability outliers (<3%) so noisy DDS rollouts cannot pick 0.05% junk jumps.
+      const plausible = topScore >= 0.15
+        ? rawTop.filter((c, idx) => idx < 2 || (Number(c.score) || 0) >= 0.03)
+        : rawTop;
+      candidates = plausible.length ? plausible : rawTop;
+    }
+    if (!restrictedPool && legalSet.has(3) && highestBid && highestBid.seat % 2 !== context.seat % 2 && highestBid.level >= 4 && actorMetrics && !candidates.some((c) => c.id === 3)) {
       const oppSuitLen = highestBid.denomination < 4 ? actorMetrics.shape[highestBid.denomination] : 0;
       const strongPenaltyDouble = (oppSuitLen >= 5 && actorMetrics.hcp >= 10)
         || (highestBid.level >= 5 && actorMetrics.hcp >= 14);
@@ -3279,8 +3405,12 @@
         candidates.push(dblCand);
       }
     }
+    const anchorIndex = request.anchorId != null
+      ? candidates.findIndex((c) => c.id === request.anchorId)
+      : -1;
     const neuralProbs = normalizeScores(candidates);
     const values = candidates.map(() => ({ scores: [], goals: [], tricks: [], weights: [] }));
+    const worldRows = [];
     let ddsSolves = 0;
     let pimcPlayouts = 0;
     let errors = 0;
@@ -3302,6 +3432,11 @@
     for (const sample of samples) {
       if (performance.now() >= deadline) break;
       const weight = sample.weight ?? 1;
+      // Solve the 20-entry double-dummy table ONCE per sampled deal and reuse across all candidates (3-6x speedup).
+      let sampleTable = null;
+      let tableAttempted = false;
+      const rowScores = new Array(candidates.length).fill(null);
+
       for (let index = 0; index < candidates.length; index += 1) {
         if (performance.now() >= deadline) break;
         const candidate = candidates[index];
@@ -3310,14 +3445,19 @@
         const rollout = rolloutAuction(sample.world, context, action, random);
         let declarerTricks = null;
         if (rollout.contract && options.dds && dds) {
-          try {
-            const table = await dds.calcTable(dds.toPbn(sample.world), ddsTimeBudget(deadline));
-            declarerTricks = table[DENOMINATION_TO_DDS[rollout.contract.denomination] * 4 + rollout.contract.seat];
-            ddsSolves += 1;
-          } catch (error) {
-            errors += 1;
-            lastError = error;
-            dds = null;
+          if (!tableAttempted) {
+            tableAttempted = true;
+            try {
+              sampleTable = await dds.calcTable(dds.toPbn(sample.world), ddsTimeBudget(deadline));
+              ddsSolves += 1;
+            } catch (error) {
+              errors += 1;
+              lastError = error;
+              dds = null;
+            }
+          }
+          if (sampleTable) {
+            declarerTricks = sampleTable[DENOMINATION_TO_DDS[rollout.contract.denomination] * 4 + rollout.contract.seat];
           }
         }
         if (rollout.contract && declarerTricks == null && options.pimc) {
@@ -3325,6 +3465,7 @@
           pimcPlayouts += 1;
         }
         if (!rollout.contract) {
+          rowScores[index] = 0;
           values[index].scores.push(0);
           values[index].goals.push(0.5);
           values[index].tricks.push(6.5);
@@ -3335,11 +3476,8 @@
           const declarerVul = isSideVulnerable(context.vulnerability, rollout.contract.seat);
           const score = scoreContract(rollout.contract, declarerTricks, rollout.doubled || 0, declarerVul);
           const make = declarerTricks >= rollout.contract.level + 6 ? 1 : 0;
-          let actorScore = declarerSide ? score : -score;
-          // IMP risk asymmetry: doubling a making contract (especially game) costs far more IMPs than setting it gains.
-          if (candidate.id === 3 && !declarerSide && (rollout.doubled || 0) >= 1 && make) {
-            actorScore -= rollout.contract.level >= 3 ? 280 : 180;
-          }
+          const actorScore = declarerSide ? score : -score;
+          rowScores[index] = actorScore;
           values[index].scores.push(actorScore);
           values[index].goals.push(declarerSide ? make : 1 - make);
           values[index].tricks.push(declarerSide ? declarerTricks : 13 - declarerTricks);
@@ -3347,6 +3485,42 @@
           completed += 1;
         }
       }
+      if (rowScores.some((s) => s != null)) {
+        worldRows.push({ weight, scores: rowScores });
+      }
+    }
+
+    // Compute exact WBF IMP-scale expected value across solved worlds (both vs world mean and pairwise vs anchor).
+    const expectedImps = new Array(candidates.length).fill(null);
+    const pairwiseAnchorImps = new Array(candidates.length).fill(null);
+    for (let index = 0; index < candidates.length; index += 1) {
+      let impSum = 0;
+      let impWeight = 0;
+      let pairSum = 0;
+      let pairWeight = 0;
+      for (const row of worldRows) {
+        const s = row.scores[index];
+        if (s == null) continue;
+        let refSum = 0;
+        let refCount = 0;
+        for (let j = 0; j < row.scores.length; j += 1) {
+          if (row.scores[j] != null) {
+            refSum += row.scores[j];
+            refCount += 1;
+          }
+        }
+        if (refCount > 0) {
+          const ref = refSum / refCount;
+          impSum += scoreToImps(s - ref) * row.weight;
+          impWeight += row.weight;
+        }
+        if (anchorIndex >= 0 && row.scores[anchorIndex] != null) {
+          pairSum += scoreToImps(s - row.scores[anchorIndex]) * row.weight;
+          pairWeight += row.weight;
+        }
+      }
+      if (impWeight > 0) expectedImps[index] = impSum / impWeight;
+      if (pairWeight > 0) pairwiseAnchorImps[index] = pairSum / pairWeight;
     }
 
     const evaluated = candidates.map((candidate, index) => {
@@ -3355,19 +3529,25 @@
       const expectedScore = weightedMean(value.scores, value.weights);
       const goalProbability = weightedMean(value.goals, value.weights);
       const expectedTricks = weightedMean(value.tricks, value.weights);
-      let searchScore = searchUtility(expectedScore, goalProbability, expectedTricks);
+      const expectedImp = expectedImps[index];
+      const pairwiseImpVsAnchor = pairwiseAnchorImps[index];
+      let searchScore = expectedImp != null
+        ? clamp(0.5 + 0.5 * Math.tanh(expectedImp / 5.0), 0, 1)
+        : searchUtility(expectedScore, goalProbability, expectedTricks);
       // Guard against reckless low-HCP penalty doubles of opponent 2-level+ contracts from noisy rollouts.
       if (candidate.id === 3 && highestBid && highestBid.seat % 2 !== context.seat % 2 && highestBid.level >= 2) {
         const oppSuitLen = highestBid.denomination < 4 && actorMetrics ? actorMetrics.shape[highestBid.denomination] : 0;
+        const sideEverBid = calls.some((c) => c.seat % 2 === context.seat % 2 && c.type === "bid");
         const weakPenaltyHand = actorMetrics && actorMetrics.hcp <= 9 && oppSuitLen < 4;
         const strongTrumpStack = actorMetrics && oppSuitLen >= 5 && actorMetrics.hcp >= 10;
         const strongFiveLevelDefense = actorMetrics && highestBid.level >= 5 && actorMetrics.hcp >= 14;
         const isGameBid = highestBid.level >= 4 || (highestBid.level === 3 && highestBid.denomination === 4);
-        if (weakPenaltyHand && (neuralProbs[index] ?? 0) < 0.45) {
-          searchScore = clamp(searchScore - (isGameBid ? 0.35 : 0.22), 0, 1);
-        } else if (isGameBid && !strongTrumpStack && !strongFiveLevelDefense && (neuralProbs[index] ?? 0) < 0.55 && goalProbability < 0.78) {
+        const lightUncontestedGameDbl = isGameBid && !sideEverBid && actorMetrics && actorMetrics.hcp <= 13 && oppSuitLen <= 3;
+        if ((weakPenaltyHand || lightUncontestedGameDbl) && (neuralProbs[index] ?? 0) < 0.45) {
+          searchScore = clamp(searchScore - (isGameBid ? 0.38 : 0.22), 0, 1);
+        } else if (isGameBid && !strongTrumpStack && !strongFiveLevelDefense && (neuralProbs[index] ?? 0) < 0.55 && goalProbability < (sideEverBid ? 0.78 : 0.84)) {
           const ntGame = highestBid.level === 3 && highestBid.denomination === 4;
-          searchScore = clamp(searchScore - (ntGame ? 0.28 : 0.20), 0, 1);
+          searchScore = clamp(searchScore - (ntGame ? 0.28 : 0.22), 0, 1);
         }
       }
       const candAction = actionForBidId(candidate.id);
@@ -3389,6 +3569,8 @@
       return {
         ...candidate,
         expectedScore,
+        expectedImp,
+        pairwiseImpVsAnchor,
         goalProbability,
         expectedTricks,
         searchScore,

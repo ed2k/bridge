@@ -2,9 +2,14 @@ import { cardRank, cardSuit, DENOMINATION_SHORT, handShape } from "./game.js";
 import { actionForBidId } from "./ben_features.js";
 import { BenEngine } from "./ben.js";
 import { HybridSearchClient, normalizeHybridOptions } from "./hybrid.js";
-import { TdslBidder } from "./tdsl.js";
+import { TdslBidder, annotateAuctionWithTdsl } from "./tdsl.js";
 import { buildPlayTechniqueExplanation } from "./specialized-deals.js";
 import { explainFallbackBid } from "./fallback-explanations.js";
+import {
+  buildArbitrationCandidates,
+  planTdslHybridArbitration,
+  selectArbitratedBid,
+} from "./bidding-arbiter.js";
 
 function elapsedSince(started) {
   return Math.max(1, Math.round(performance.now() - started));
@@ -122,14 +127,16 @@ function visibleInformation(context) {
   return { visibleHands, handSizes, playedCards: played };
 }
 
-function searchContext(context, phase) {
+function searchContext(context, phase, tdslTree = null) {
   const { visibleHands, handSizes, playedCards } = visibleInformation(context);
+  const rawLog = context.auctionLog || [];
+  const auctionLog = tdslTree ? annotateAuctionWithTdsl(tdslTree, rawLog) : rawLog;
   return {
     phase,
     seat: context.seat,
     cards: [...context.cards],
     dealer: context.dealer,
-    auctionLog: context.auctionLog || [],
+    auctionLog,
     legalBidIds: context.legalBidIds,
     currentLevel: context.currentLevel,
     currentDenomination: context.currentDenomination,
@@ -230,10 +237,9 @@ export class BridgeBot {
     return this.status;
   }
 
-  setBiddingSystem(system) {
-    const next = system === "ben_hybrid" ? "ben_hybrid" : "brill_minus";
-    this.biddingSystem = next;
-    if (next === "brill_minus" && this.tdslStatus === "idle") {
+  setBiddingSystem() {
+    this.biddingSystem = "brill_minus";
+    if (this.tdslStatus === "idle") {
       this.tdsl.init().catch(() => {});
     }
     this.refreshStatus();
@@ -279,16 +285,18 @@ export class BridgeBot {
     }
   }
 
-  async search(context, evaluation, phase) {
+  async search(context, evaluation, phase, extraRequest = {}) {
     const options = this.hybridOptions;
     if (!evaluation || !options.enabled || !options.search || (!options.dds && !options.pimc)) return null;
     if (this.hybridStatus === "error") throw this.hybrid.error || new Error("Hybrid worker is unavailable.");
     const candidates = evaluation.ranked;
+    const tdslTree = this.biddingSystem === "brill_minus" ? (this.tdsl?.tree || null) : null;
     const result = await this.hybrid.evaluate({
       phase,
       seed: stableSeed(context),
       candidates,
-      context: searchContext(context, phase),
+      context: searchContext(context, phase, tdslTree),
+      ...extraRequest,
     });
     const legal = phase === "bid" ? context.legalBidIds : playableCards(context);
     const selected = phase === "bid" ? result.selected : result.selected;
@@ -329,6 +337,38 @@ export class BridgeBot {
     if (this.biddingSystem === "brill_minus") {
       const tdslResult = await this.tdsl.evaluate(context);
       if (tdslResult?.matched) {
+        const plan = planTdslHybridArbitration(tdslResult, context);
+        if (plan && this.hybridOptions.enabled && this.hybridOptions.search && this.hybridStatus !== "error") {
+          try {
+            const neural = await this.neuralBidEvaluation(context);
+            const arbiterCandidates = buildArbitrationCandidates(plan, neural?.ranked);
+            const searchResult = await this.search(
+              context,
+              { ranked: arbiterCandidates },
+              "bid",
+              { anchorId: plan.anchorId, restrictedPool: true },
+            );
+            const arbitrated = selectArbitratedBid({ plan, tdslResult, searchResult, context });
+            if (arbitrated?.overridden) {
+              const decision = {
+                ...tdslResult.decision,
+                engine: "TDSL+Hybrid",
+                model: `Brill minus + ${this.hybridLabel()}`,
+                selected: arbitrated.action,
+                candidates: searchResult.candidates.slice(0, 3),
+                durationMs: elapsedSince(started),
+                stats: searchResult.stats,
+                arbiterMode: arbitrated.mode,
+                arbiterDeltaImp: arbitrated.deltaImp,
+                ...arbitrated.meta,
+              };
+              if (emit) this.emitDecision(decision);
+              return { action: arbitrated.action, decision };
+            }
+          } catch (error) {
+            console.warn("TDSL+Hybrid DDS arbitration skipped; keeping TDSL call.", error);
+          }
+        }
         const decision = {
           ...tdslResult.decision,
           durationMs: elapsedSince(started),

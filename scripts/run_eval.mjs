@@ -70,8 +70,13 @@ const createDdsModule = globalThis.createDdsModule;
 const createSuitCModule = globalThis.createSuitCModule;
 
 const { BridgeGame, SEAT_LETTERS, DENOMINATION_SHORT, shuffleDeck, sortHand, cardSuit } = await import(pathToFileURL(path.join(WEB_DIR, "game.js")).href);
-const { TdslBidder } = await import(pathToFileURL(path.join(WEB_DIR, "tdsl.js")).href);
+const { TdslBidder, annotateAuctionWithTdsl } = await import(pathToFileURL(path.join(WEB_DIR, "tdsl.js")).href);
 const { explainFallbackBid } = await import(pathToFileURL(path.join(WEB_DIR, "fallback-explanations.js")).href);
+const {
+  buildArbitrationCandidates,
+  planTdslHybridArbitration,
+  selectArbitratedBid,
+} = await import(pathToFileURL(path.join(WEB_DIR, "bidding-arbiter.js")).href);
 const { BenEngine } = await import(pathToFileURL(path.join(WEB_DIR, "ben.js")).href);
 const { actionForBidId, bidIdForAction } = await import(pathToFileURL(path.join(WEB_DIR, "ben_features.js")).href);
 const { normalizeHybridOptions } = await import(pathToFileURL(path.join(WEB_DIR, "hybrid.js")).href);
@@ -165,13 +170,16 @@ function buildSearchContext(context, phase) {
     ? initial.map((hand, seat) => hand.length - playedBySeat[seat])
     : Array(4).fill(context.cards.length);
 
+  const rawLog = context.auctionLog || [];
+  const annotatedLog = tdsl?.tree ? annotateAuctionWithTdsl(tdsl.tree, rawLog) : rawLog;
+
   return {
     phase,
     seat: context.seat,
     cards: [...context.cards],
     dealer: context.dealer,
     vulnerability: context.vulnerability,
-    auctionLog: context.auctionLog || [],
+    auctionLog: annotatedLog,
     legalBidIds: context.legalBidIds,
     currentLevel: context.currentLevel,
     currentDenomination: context.currentDenomination,
@@ -274,9 +282,45 @@ function buildGameContext(game, deal, seat) {
   };
 }
 
+let arbiterEnabled = true;
+let arbiterTriggers = 0;
+let arbiterOverrides = 0;
+
 async function chooseLocalBid(ctx) {
   const tdslRes = await tdsl.evaluate(ctx);
-  if (tdslRes?.matched) return tdslRes.action;
+  if (tdslRes?.matched) {
+    if (arbiterEnabled) {
+      const plan = planTdslHybridArbitration(tdslRes, ctx);
+      if (plan) {
+        arbiterTriggers += 1;
+        try {
+          const neural = await ben.bidEvaluation(ctx);
+          const arbiterCandidates = buildArbitrationCandidates(plan, neural.ranked);
+          const searchResult = await globalThis.HybridWorkerCore.evaluateDecision(
+            {
+              phase: "bid",
+              seed: stableSeed(ctx),
+              candidates: arbiterCandidates,
+              anchorId: plan.anchorId,
+              restrictedPool: true,
+              context: buildSearchContext(ctx, "bid"),
+              options: hybridOptions,
+            },
+            ddsBridge,
+            suitcBridge,
+          );
+          const arbitrated = selectArbitratedBid({ plan, tdslResult: tdslRes, searchResult, context: ctx });
+          if (arbitrated?.overridden) {
+            arbiterOverrides += 1;
+            return arbitrated.action;
+          }
+        } catch {
+          // Keep TDSL call on arbitration failure
+        }
+      }
+    }
+    return tdslRes.action;
+  }
   const neural = await ben.bidEvaluation(ctx);
   const res = await globalThis.HybridWorkerCore.evaluateDecision(
     {
@@ -473,6 +517,8 @@ const boardNums = [];
 for (let i = 0; i < args.length; i += 1) {
   if (args[i] === "--out") {
     outPath = args[++i];
+  } else if (args[i] === "--no-arbiter") {
+    arbiterEnabled = false;
   } else {
     const n = Number(args[i]);
     if (Number.isInteger(n) && n > 0) boardNums.push(n);
@@ -527,12 +573,12 @@ for (const boardNum of boardNums) {
 }
 
 console.log(
-  `\n=== SUMMARY (${boardNums[0]}–${boardNums[boardNums.length - 1]}) ===\nTotal IMP: ${totalImp >= 0 ? "+" : ""}${totalImp} | Audit: ${totalConsistent}/${totalChecked} | SuitC solves: ${totalSuitcSolves} (WASM tiebreaks: ${totalSuitcWasmDecisions})`,
+  `\n=== SUMMARY (${boardNums[0]}–${boardNums[boardNums.length - 1]}) ===\nTotal IMP: ${totalImp >= 0 ? "+" : ""}${totalImp} | Audit: ${totalConsistent}/${totalChecked} | SuitC solves: ${totalSuitcSolves} (WASM tiebreaks: ${totalSuitcWasmDecisions}) | Arbiter: ${arbiterOverrides}/${arbiterTriggers} overrides`,
 );
 
 if (outPath) {
   fs.writeFileSync(
     outPath,
-    JSON.stringify({ boardNums, totalImp, totalConsistent, totalChecked, totalSuitcSolves, totalSuitcWasmDecisions, results }, null, 2),
+    JSON.stringify({ boardNums, totalImp, totalConsistent, totalChecked, totalSuitcSolves, totalSuitcWasmDecisions, arbiterTriggers, arbiterOverrides, results }, null, 2),
   );
 }
