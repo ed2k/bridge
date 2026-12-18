@@ -48,6 +48,10 @@ export function planTdslHybridArbitration(tdslResult, context) {
     (c) => c && !c.alert && legalSet.has(c.id),
   );
 
+  const sideEverBid = (context.auctionLog || []).some(
+    (call) => call?.type === "bid" && call.seat % 2 === context.seat % 2,
+  );
+
   // Mode 1: High-level opponent competition (4+ level) — arbitrate anchor vs PASS vs X vs matched TDSL calls.
   if (oppHighest && highest.level >= 4) {
     const candidateMap = new Map();
@@ -74,7 +78,33 @@ export function planTdslHybridArbitration(tdslResult, context) {
     }
   }
 
-  // Mode 2: Multiple non-artificial matched TDSL rules with close priority at terminal/game level (level >= 3).
+  // Mode 2: Contested 3-level opponent bid after our side has entered the auction — arbitrate anchor vs PASS vs X vs matched TDSL calls.
+  if (oppHighest && highest.level === 3 && sideEverBid) {
+    const candidateMap = new Map();
+    candidateMap.set(anchorId, { id: anchorId, tdslCandidate: tdslCandidates.find((c) => c.id === anchorId) || null, isAnchor: true });
+    for (const cand of tdslCandidates) {
+      if (!candidateMap.has(cand.id)) {
+        candidateMap.set(cand.id, { id: cand.id, tdslCandidate: cand, isAnchor: false });
+      }
+    }
+    if (legalSet.has(2) && !candidateMap.has(2)) {
+      candidateMap.set(2, { id: 2, tdslCandidate: null, isAnchor: false });
+    }
+    if (legalSet.has(3) && !candidateMap.has(3)) {
+      candidateMap.set(3, { id: 3, tdslCandidate: null, isAnchor: false });
+    }
+    if (candidateMap.size >= 2) {
+      return {
+        mode: "competitive_3_level",
+        anchorId,
+        highestBid: highest,
+        candidateIds: [...candidateMap.keys()],
+        candidateMap,
+      };
+    }
+  }
+
+  // Mode 3: Multiple non-artificial matched TDSL rules with close priority at terminal/game level (level >= 3).
   if (tdslCandidates.length >= 2) {
     const topPrio = tdslCandidates[0].priority ?? tdslCandidates[0].score ?? 0;
     const closeTds = tdslCandidates.filter(
@@ -124,7 +154,8 @@ export function buildArbitrationCandidates(plan, neuralRanked = []) {
 export function selectArbitratedBid({ plan, tdslResult, searchResult, context }) {
   if (!plan || !searchResult?.candidates?.length) return null;
   const ddsSolves = searchResult.stats?.ddsSolves ?? 0;
-  if (ddsSolves < 8) return null;
+  const isThreeLevelComp = plan.mode === "competitive_3_level";
+  if (ddsSolves < (isThreeLevelComp ? 10 : 8)) return null;
 
   const anchorEntry = searchResult.candidates.find((c) => c.id === plan.anchorId);
   if (!anchorEntry) return null;
@@ -145,28 +176,32 @@ export function selectArbitratedBid({ plan, tdslResult, searchResult, context })
     let eligible = false;
 
     if (cand.id === 3) {
-      // Switching TO a penalty double at 4+ level: require high set probability & clear IMP gain.
+      // Switching TO a penalty double: require high set probability & clear IMP gain (stricter at 3-level).
       const goalProb = cand.goalProbability ?? 0;
       const neuralProb = cand.neuralProbability ?? 0;
-      const hasDefensiveValues = hcp >= 8 || oppSuitLen >= 4;
-      if (hasDefensiveValues && goalProb >= 0.72 && (neuralProb >= 0.12 || gain >= 3.0)) {
-        requiredGain = 2.0;
+      const hasDefensiveValues = isThreeLevelComp
+        ? (hcp >= 10 || oppSuitLen >= 4)
+        : (hcp >= 8 || oppSuitLen >= 4);
+      const minGoal = isThreeLevelComp ? 0.74 : 0.72;
+      const minGain = isThreeLevelComp ? 2.2 : 2.0;
+      if (hasDefensiveValues && goalProb >= minGoal && (neuralProb >= 0.12 || gain >= (isThreeLevelComp ? 3.2 : 3.0))) {
+        requiredGain = minGain;
         eligible = true;
       }
     } else if (plan.anchorId === 3 && cand.id === 2) {
       // Backing off from a risky TDSL penalty double to PASS.
-      if ((anchorEntry.goalProbability ?? 1) < 0.62) {
+      if ((anchorEntry.goalProbability ?? 1) < (isThreeLevelComp ? 0.60 : 0.62)) {
         requiredGain = 1.5;
         eligible = true;
       }
     } else if (meta?.tdslCandidate) {
       // Switching to another TDSL-matched rule (100% disclosure-safe by construction).
       const isGameOrSlam = meta.tdslCandidate.action?.type === "bid" && meta.tdslCandidate.action.level >= 4;
-      requiredGain = isGameOrSlam ? 1.4 : 1.2;
+      requiredGain = isThreeLevelComp ? 1.6 : (isGameOrSlam ? 1.4 : 1.2);
       eligible = true;
     } else if (cand.id === 2) {
       // Backing off from a high-level competitive bid to PASS.
-      requiredGain = 1.8;
+      requiredGain = isThreeLevelComp ? 1.6 : 1.8;
       eligible = true;
     }
 
