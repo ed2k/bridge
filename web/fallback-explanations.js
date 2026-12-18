@@ -501,14 +501,27 @@ export function explainFallbackBid(action, auctionLog = [], seat = 0) {
     const isDelayedPreference = partnerOpenedMajor
       && myBids.length >= 1
       && !myBids.some((b) => b.denomination === denomination);
-    const minSupp = (partnerSuitBidCount >= 2 || isDelayedPreference) ? 2 : 3;
+    const isPartnerRebidSixPlus = partnerSuitBidCount >= 2;
+    const firstPartnerSuitCallIdx = calls.findIndex((c) => c.seat === partnerSeat && c.type === "bid" && c.denomination === denomination);
+    const partnerPassedBeforeSuit = firstPartnerSuitCallIdx > 0
+      && calls.slice(0, firstPartnerSuitCallIdx).some((c) => c.seat === partnerSeat && c.type === "pass");
+    const isPartnerPreempt = firstPartnerSuitCallIdx >= 0
+      && calls[firstPartnerSuitCallIdx].level >= 3;
+    const isPartnerBalancingTwoLevel = partnerPassedBeforeSuit
+      && firstPartnerSuitCallIdx >= 0
+      && calls[firstPartnerSuitCallIdx].level >= 2;
+    const minSupp = (isPartnerRebidSixPlus && isDelayedPreference)
+      ? 1
+      : ((isPartnerRebidSixPlus || isDelayedPreference || isPartnerBalancingTwoLevel || isPartnerPreempt) ? 2 : 3);
     const isGame = (denomination >= 2 && level === 4) || (denomination < 2 && level === 5);
     return makeResult({
       means: isDelayedPreference
         ? (isGame ? `GAME_PREF_${level}${suitLetter}` : `PREF_${level}${suitLetter}`)
         : (isGame ? `GAME_RAISE_${level}${suitLetter}` : `RAISE_${level}${suitLetter}`),
       description: isDelayedPreference
-        ? (isGame ? `Game preference in partner's 5+ ${suitWord}` : `Preference to partner's 5+ ${suitWord}`)
+        ? (isGame
+          ? `Game preference in partner's ${isPartnerRebidSixPlus ? "6+" : "5+"} ${suitWord}`
+          : `Preference to partner's ${isPartnerRebidSixPlus ? "6+" : "5+"} ${suitWord}`)
         : (isGame ? `Game raise in partner's ${suitWord}` : `Support raise in partner's ${suitWord}`),
       requires: `${suitLetter} >= ${minSupp}`,
     });
