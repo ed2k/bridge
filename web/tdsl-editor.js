@@ -50,6 +50,7 @@ export function initTdslEditor({
   const revertBtn = dialog.querySelector("#tdsl-revert-btn");
   const saveBtn = dialog.querySelector("#tdsl-save-btn");
 
+  const titleEl = dialog.querySelector("#tdsl-editor-title");
   const metaBadge = dialog.querySelector("#tdsl-editor-meta");
   const filterInput = dialog.querySelector("#tdsl-node-filter");
   const sectionCountEl = dialog.querySelector("#tdsl-section-count");
@@ -61,6 +62,13 @@ export function initTdslEditor({
   const findNextBtn = dialog.querySelector("#tdsl-find-next");
   const textarea = dialog.querySelector("#tdsl-code-textarea");
   const statusEl = dialog.querySelector("#tdsl-editor-status");
+
+  function currentSystemMeta() {
+    if (typeof bot.tdsl?.getSystemMeta === "function") {
+      return bot.tdsl.getSystemMeta();
+    }
+    return { id: "brill_minus", label: "Brill minus", fileName: "brill_minus.tdsl" };
+  }
 
   const state = {
     mode: "section", // "section" | "full"
@@ -199,10 +207,14 @@ export function initTdslEditor({
       sidebarEl.classList.toggle("is-dimmed", state.mode === "full");
     }
 
+    const sysMeta = currentSystemMeta();
+    if (titleEl) titleEl.textContent = `${sysMeta.label} TDSL`;
+    if (textarea) textarea.setAttribute("aria-label", `${sysMeta.label} TDSL source code`);
+
     if (state.mode === "full") {
       textarea.value = state.workingFullText;
       const totalLines = state.workingFullText.split(/\r?\n/).length;
-      if (activePathEl) activePathEl.textContent = "brill_minus.tdsl (Full source)";
+      if (activePathEl) activePathEl.textContent = `${sysMeta.fileName} (Full source)`;
       if (activeLinesEl) activeLinesEl.textContent = `${totalLines.toLocaleString()} lines`;
       state.dirtySection = false;
       state.lastFindIndex = -1;
@@ -219,7 +231,7 @@ export function initTdslEditor({
     if (!sec) {
       textarea.value = state.workingFullText;
       state.selectedSectionRange = null;
-      if (activePathEl) activePathEl.textContent = "brill_minus.tdsl";
+      if (activePathEl) activePathEl.textContent = sysMeta.fileName;
       if (activeLinesEl) activeLinesEl.textContent = "";
       updateHeaderMeta();
       renderSectionList();
@@ -308,7 +320,8 @@ export function initTdslEditor({
       state.dirtyUnsaved = false;
       refreshLiveAuctionNode();
       renderEditorBuffer();
-      setStatus("Restored bundled Brill minus TDSL and cleared local override.", "ok");
+      const sysMeta = currentSystemMeta();
+      setStatus(`Restored bundled ${sysMeta.label} TDSL and cleared local override.`, "ok");
       onApplied?.();
     } catch (error) {
       setStatus(error?.message || "Could not reset TDSL to default.", "err");
@@ -316,17 +329,18 @@ export function initTdslEditor({
   }
 
   function exportTdslFile() {
+    const sysMeta = currentSystemMeta();
     const content = commitCurrentBufferToWorkingText();
     const blob = new Blob([content], { type: "text/plain;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.download = "brill_minus.tdsl";
+    link.download = sysMeta.fileName;
     document.body.appendChild(link);
     link.click();
     link.remove();
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-    setStatus("Exported brill_minus.tdsl.", "ok");
+    setStatus(`Exported ${sysMeta.fileName}.`, "ok");
   }
 
   function findNextInTextarea() {
@@ -457,10 +471,11 @@ export function initTdslEditor({
 
     if (filterInput) filterInput.value = "";
     renderEditorBuffer();
+    const sysMeta = currentSystemMeta();
     setStatus(
       bot.tdsl?.isCustom
-        ? "Editing locally customized Brill minus TDSL. Use Ctrl/Cmd+S or Save local edit to apply."
-        : "Viewing bundled Brill minus TDSL. Edit any node and click Save local edit to test immediately.",
+        ? `Editing locally customized ${sysMeta.label} TDSL. Use Ctrl/Cmd+S or Save local edit to apply.`
+        : `Viewing bundled ${sysMeta.label} TDSL. Edit any node and click Save local edit to test immediately.`,
       "neutral",
     );
     openModal(dialog);

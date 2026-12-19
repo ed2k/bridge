@@ -11,7 +11,41 @@ import { bidIdForAction } from "./ben_features.js";
 
 export const DEFAULT_TDSL_URL = "./assets/systems/brill_minus.tdsl";
 export const TDSL_CUSTOM_STORAGE_KEY = "bridgeRoom.tdslCustomSource.v1";
+export const DEFAULT_TDSL_SYSTEM_ID = "brill_minus";
 export const FALLBACK_NODE_NAME = "__FALLBACK__";
+
+export const TDSL_SYSTEMS = {
+  brill_minus: {
+    id: "brill_minus",
+    label: "Brill minus",
+    fileName: "brill_minus.tdsl",
+    url: "./assets/systems/brill_minus.tdsl",
+    storageKey: TDSL_CUSTOM_STORAGE_KEY,
+  },
+  blue_club: {
+    id: "blue_club",
+    label: "Blue Club",
+    fileName: "blue_club.tdsl",
+    url: "./assets/systems/blue_club.tdsl",
+    storageKey: "bridgeRoom.tdslCustomSource.blue_club.v1",
+  },
+  precision: {
+    id: "precision",
+    label: "Precision",
+    fileName: "precision.tdsl",
+    url: "./assets/systems/precision.tdsl",
+    storageKey: "bridgeRoom.tdslCustomSource.precision.v1",
+  },
+};
+
+export function normalizeTdslSystemId(systemId) {
+  const key = String(systemId || "").trim().toLowerCase();
+  return Object.prototype.hasOwnProperty.call(TDSL_SYSTEMS, key) ? key : DEFAULT_TDSL_SYSTEM_ID;
+}
+
+export function getTdslSystemMeta(systemId) {
+  return TDSL_SYSTEMS[normalizeTdslSystemId(systemId)];
+}
 
 const CALL_DENOM_TO_TOKEN = ["C", "D", "H", "S", "NT"];
 const TOKEN_TO_DENOM = { C: 0, D: 1, H: 2, S: 3, NT: 4, N: 4 };
@@ -259,6 +293,13 @@ export function extractTdslFeatures(cards, auctionLog = [], { seat = SOUTH, vuln
 
     controls,
     ace_count: (s.hasAce ? 1 : 0) + (h.hasAce ? 1 : 0) + (d.hasAce ? 1 : 0) + (c.hasAce ? 1 : 0),
+    ace_topology: (() => {
+      const aces = (s.hasAce ? 1 : 0) + (h.hasAce ? 1 : 0) + (d.hasAce ? 1 : 0) + (c.hasAce ? 1 : 0);
+      if (aces !== 2) return "NONE";
+      if ((s.hasAce && h.hasAce) || (d.hasAce && c.hasAce)) return "RANK";
+      if ((s.hasAce && c.hasAce) || (h.hasAce && d.hasAce)) return "COLOR";
+      return "MIXED";
+    })(),
     rkcb_h_kc: (s.hasAce ? 1 : 0) + (h.hasAce ? 1 : 0) + (d.hasAce ? 1 : 0) + (c.hasAce ? 1 : 0) + (h.hasKing ? 1 : 0),
     rkcb_s_kc: (s.hasAce ? 1 : 0) + (h.hasAce ? 1 : 0) + (d.hasAce ? 1 : 0) + (c.hasAce ? 1 : 0) + (s.hasKing ? 1 : 0),
     rkcb_d_kc: (s.hasAce ? 1 : 0) + (h.hasAce ? 1 : 0) + (d.hasAce ? 1 : 0) + (c.hasAce ? 1 : 0) + (d.hasKing ? 1 : 0),
@@ -714,14 +755,176 @@ function tdslConditionToBrill(cond) {
     return want ? { req: "rule20 >= 21 and qt >= 1.5", disp: "rule20 >= 21, QT >= 1.5" } : null;
   }
   // Context/tie-break predicates (e.g., is_vulnerable, s_is_best_major, auction_len) -> omit from pure hand requires
-  if (key === "is_vulnerable" || key === "auction_len" || key === "is_opening" || key.endsWith("_is_longest") || key.endsWith("_is_best_major") || key.endsWith("_is_best_minor")) {
+  if (
+    key === "is_vulnerable" ||
+    key === "auction_len" ||
+    key === "is_opening" ||
+    key === "ace_topology" ||
+    key.endsWith("_is_longest") ||
+    key.endsWith("_is_best_major") ||
+    key.endsWith("_is_best_minor")
+  ) {
     return null;
   }
   const dispOp = op === "==" ? "=" : op;
   return { req: `${key} ${op} ${value}`, disp: `${key} ${dispOp} ${value}` };
 }
 
-function inferBrillMeansAndAlert(nodeName, topRule, pathTokens) {
+function inferBlueClubMeansAndAlert(nodeName, topRule, pathTokens) {
+  const id = String(topRule.ruleId || "").toLowerCase();
+  const node = String(nodeName || "").toLowerCase();
+  const call = topRule.callToken;
+  const nonPassHistory = (pathTokens || []).filter((t) => t !== "PASS");
+
+  if (nonPassHistory.length === 0) {
+    if (call === "PASS") return { means: "No opening bid", alert: false };
+    if (call === "1C") return { means: "Blue Club Strong 1C (17+ unbal / 18+ bal, forcing)", alert: true };
+    if (call === "2D") return { means: "Blue Club 2D (17-24 HCP, 4-4-4-1 three-suiter)", alert: true };
+    if (call === "2NT") return { means: "Balanced hand, 21-22 HCP", alert: false };
+    if (call === "1NT") {
+      return { means: "Blue Club 1NT (16-17 balanced, or 13-15 with 4+ Clubs & 3-3 majors)", alert: true };
+    }
+    if (call === "2C") return { means: "Natural 5+/6+ Clubs, 11-16 HCP", alert: false };
+    if (call === "3C") return { means: "Strong 7+ Clubs, 13-16 HCP", alert: false };
+    if (call === "3NT") return { means: "Gambling 3NT (solid 7+ minor, 9-11 HCP)", alert: true };
+    if (call === "1S") return { means: "4+ Spades, 11-16 HCP (canape style)", alert: false };
+    if (call === "1H") return { means: "4+ Hearts, 11-16 HCP (canape style)", alert: false };
+    if (call === "1D") return { means: "3+ Diamonds, 11-16 HCP (canape / catch-all)", alert: false };
+    if (call === "2H" || call === "2S") return { means: `Weak Two (6+ ${call === "2H" ? "Hearts" : "Spades"}, 6-11 HCP)`, alert: false };
+  }
+  if (node === "bc_1c_resp") {
+    if (call === "1D") return { means: "Blue Club negative (0-5 HCP, max 2 controls)", alert: true };
+    if (call === "1H") return { means: "Blue Club positive (6+ HCP, max 2 controls, forcing to 2NT)", alert: true };
+    if (call === "1S") return { means: "Blue Club control response (3 controls, GF)", alert: true };
+    if (call === "1NT") return { means: "Blue Club control response (4 controls, GF)", alert: true };
+    if (call === "2C") return { means: "Blue Club control response (5 controls, GF)", alert: true };
+    if (call === "2D") return { means: "Blue Club control response (6 controls, GF)", alert: true };
+    if (call === "2NT") return { means: "Blue Club control response (7+ controls, GF)", alert: true };
+    if (call === "2H" || call === "2S") return { means: "Weak 6-card major (4-5 HCP)", alert: true };
+  }
+  if (node.startsWith("bc_1c_over_")) {
+    if (call === "XX") return { means: "4-5 HCP with Clubs over doubled 1C", alert: true };
+    if (call === "X" && (node === "bc_1c_over_1d" || node === "bc_1c_over_1h" || node === "bc_1c_over_1s")) {
+      return { means: "Positive 6+ HCP, max 2 controls (replaces 1H)", alert: true };
+    }
+    if (id.includes("2nt") && node === "bc_1c_over_2level") {
+      return { means: "3+ controls over 2-level interference", alert: true };
+    }
+  }
+  if (node === "bc_roman_blackwood_resp") {
+    if (call === "5C") return { means: "Roman Blackwood: 1 or 4 Aces", alert: true };
+    if (call === "5D") return { means: "Roman Blackwood: 0 or 3 Aces", alert: true };
+    if (call === "5H") return { means: "Roman Blackwood: 2 Aces of same rank (majors or minors)", alert: true };
+    if (call === "5S") return { means: "Roman Blackwood: 2 mixed Aces (different rank & color)", alert: true };
+    if (call === "5NT") return { means: "Roman Blackwood: 2 Aces of same color", alert: true };
+  }
+  if (node === "bc_gerber_resp" || id.includes("gerb")) {
+    return { means: call === "4C" ? "Gerber Ace Ask" : `Gerber response (${call})`, alert: true };
+  }
+  if (id.includes("4c_spl")) return { means: "Opener Splinter (short Clubs, GF)", alert: true };
+  if (id.includes("glad")) return { means: "Gladiator relay (signoff sequence)", alert: true };
+  if (id.includes("tex")) return { means: "Texas transfer", alert: true };
+  if (id.includes("_st") || id.includes("stay")) return { means: "Stayman (4+ major ask)", alert: true };
+  if (id.includes("_rel") || id.includes("relay")) return { means: "Artificial relay asking range/shape", alert: true };
+  if (id.includes("_ask") && node === "bc_3c_resp") return { means: "Stopper-asking relay for 3NT", alert: true };
+  if (id.includes("2d_maj")) return { means: "Two-suited jump overcall (5-5 Majors)", alert: true };
+  if (id.includes("2nt_dh")) return { means: "Two-suited jump overcall (5-5 Diamonds & Hearts)", alert: true };
+  if (call === "4NT" && id.includes("ask")) return { means: "Roman Blackwood 4NT Ace Ask", alert: true };
+  if (call === "4NT" && (node.includes("1nt") || node.includes("2nt"))) {
+    return { means: "Quantitative 4NT slam invite", alert: false };
+  }
+  return { means: "", alert: false };
+}
+
+function inferPrecisionMeansAndAlert(nodeName, topRule, pathTokens) {
+  const id = String(topRule.ruleId || "").toLowerCase();
+  const node = String(nodeName || "").toLowerCase();
+  const call = topRule.callToken;
+  const nonPassHistory = (pathTokens || []).filter((t) => t !== "PASS");
+
+  if (nonPassHistory.length === 0) {
+    if (call === "PASS") return { means: "No opening bid", alert: false };
+    if (call === "1C") return { means: "Precision Strong 1C (16+ HCP, artificial, forcing)", alert: true };
+    if (call === "1D") return { means: "Precision 1D (11-15 HCP, 2+ Diamonds catch-all)", alert: true };
+    if (call === "1NT") return { means: "Weak Precision 1NT (10-12 balanced)", alert: false };
+    if (call === "2NT") return { means: "Balanced hand, 22-23 HCP", alert: false };
+    if (call === "2C") return { means: "Precision 2C (11-15 HCP, 6+ Clubs)", alert: false };
+    if (call === "2D") return { means: "Precision 2D (11-15 HCP, 3-suiter short in Diamonds)", alert: true };
+    if (call === "1S") return { means: "5+ Spades, 11-15 HCP (limited)", alert: false };
+    if (call === "1H") return { means: "5+ Hearts, 11-15 HCP (limited)", alert: false };
+    if (call === "2H" || call === "2S") return { means: `Weak Two (6+ ${call === "2H" ? "Hearts" : "Spades"}, 5-10 HCP)`, alert: false };
+  }
+  if (node === "prec_1c_resp") {
+    if (call === "1D") return { means: "Precision 1D negative (0-7 HCP)", alert: true };
+    if (call === "1H") return { means: "Positive 5+ Hearts (8+ HCP, GF)", alert: false };
+    if (call === "1S") return { means: "Positive 5+ Spades (8+ HCP, GF)", alert: false };
+    if (call === "1NT") return { means: "Positive balanced (8-13 HCP, GF)", alert: false };
+    if (call === "2C") return { means: "Positive 5+ Clubs (8+ HCP, GF)", alert: false };
+    if (call === "2D") return { means: "Positive 5+ Diamonds (8+ HCP, GF)", alert: false };
+    if (call === "2NT") return { means: "Positive balanced (14+ HCP, 4+ controls, GF)", alert: true };
+    if (call === "3C") return { means: "4-4-4-1 black shortage (<4 controls, 8+ HCP)", alert: true };
+    if (call === "3D") return { means: "4-4-4-1 red shortage (<4 controls, 8+ HCP)", alert: true };
+    if (call === "3H") return { means: "1-4-4-4 Spade shortage (12+ HCP, 4+ controls)", alert: true };
+    if (call === "3S") return { means: "4-4-4-1 Club shortage (12+ HCP, 4+ controls)", alert: true };
+    if (call === "4C") return { means: "4-4-1-4 Diamond shortage (12+ HCP, 4+ controls)", alert: true };
+    if (call === "4D") return { means: "4-1-4-4 Heart shortage (12+ HCP, 4+ controls)", alert: true };
+    if (call === "3NT") return { means: "Solid running 7+ card suit (8+ HCP)", alert: true };
+    if (call === "2H" || call === "2S") return { means: "Disciplined weak preemptive jump (4-6 HCP, 6+ major)", alert: true };
+  }
+  if (node === "prec_1c_over_x") {
+    if (call === "XX") return { means: "8+ HCP Game Forcing over doubled 1C", alert: true };
+    if (call === "1D") return { means: "5-7 HCP semipositive over doubled 1C", alert: true };
+  }
+  if (node === "prec_beta_resp") {
+    if (call === "5C") return { means: "Beta control response: 0-2 controls", alert: true };
+    if (call === "5D") return { means: "Beta control response: 3 controls", alert: true };
+    if (call === "5H") return { means: "Beta control response: 4 controls", alert: true };
+    if (call === "5S") return { means: "Beta control response: 5+ controls", alert: true };
+  }
+  if (node === "prec_gerber_resp" || id.includes("gerb")) {
+    return { means: call === "4C" ? "Gerber Ace Ask" : `Gerber response (${call})`, alert: true };
+  }
+  if (node === "prec_1nt_resp") {
+    if (call === "2D" && id.includes("_fs")) return { means: "Forcing Stayman (Game Forcing)", alert: true };
+    if (call === "2C" && id.includes("_st")) return { means: "Non-forcing / Invitational Stayman", alert: true };
+  }
+  if (node === "prec_2c_resp" && call === "2D") {
+    return { means: "Precision 2D relay asking 4-card major / strength", alert: true };
+  }
+  if (node === "prec_2d_resp" && call === "2NT") {
+    return { means: "Precision 2NT relay asking 3-suiter shape & range", alert: true };
+  }
+  if (node.startsWith("prec_2d_resp/2nt") && id.startsWith("pr_2d2n_")) {
+    if (call === "3C") return { means: "3=4=1=5 shape (11-15 HCP)", alert: true };
+    if (call === "3D") return { means: "4=3=1=5 shape (11-15 HCP)", alert: true };
+    if (call === "3H") return { means: "4=4=1=4 minimum (11-13 HCP)", alert: true };
+    if (call === "3S") return { means: "4=4=1=4 maximum (14-15 HCP)", alert: true };
+    if (call === "3NT") return { means: "4=4=1=4 maximum with Diamond A or K", alert: true };
+    if (call === "4C") return { means: "4=4=0=5 minimum (11-13 HCP)", alert: true };
+    if (call === "4D") return { means: "4=4=0=5 maximum (14-15 HCP)", alert: true };
+  }
+  if (id.includes("4c_spl")) return { means: "Opener Splinter (short Clubs, GF)", alert: true };
+  if (id.includes("beta")) return { means: "Beta 4NT Control Ask", alert: true };
+  if (id.includes("_bar")) return { means: "Baron 3C (4-card suits up the line)", alert: true };
+  if (id.includes("1c1n_2nt_5c")) return { means: "Artificial 2NT showing 5+ Clubs", alert: true };
+  if (id.includes("_trh")) return { means: "Jacoby Transfer to Hearts (5+ Hearts)", alert: true };
+  if (id.includes("_trs")) return { means: "Jacoby Transfer to Spades (5+ Spades)", alert: true };
+  if (id.includes("_st")) return { means: "Stayman (4+ major ask)", alert: true };
+  if (id.includes("mich")) return { means: "Michaels Cuebid (5-5 two-suiter)", alert: true };
+  if (id.includes("1nt_2c_min")) return { means: "5-5 Minors over 1NT", alert: true };
+  if (id.includes("1nt_2d_maj")) return { means: "5-5 Majors over 1NT", alert: true };
+  if (id.includes("1h_1nt_f") || id.includes("1s_1nt_f")) return { means: "Forcing 1NT (8-15 HCP)", alert: true };
+  if (call === "4NT" && (node.includes("1nt") || node.includes("2nt"))) {
+    return { means: "Quantitative 4NT slam invite", alert: false };
+  }
+  return { means: "", alert: false };
+}
+
+function inferBrillMeansAndAlert(nodeName, topRule, pathTokens, systemName = "brill_minus") {
+  const sys = String(systemName || "brill_minus").toLowerCase();
+  if (sys === "blue_club") return inferBlueClubMeansAndAlert(nodeName, topRule, pathTokens);
+  if (sys === "precision") return inferPrecisionMeansAndAlert(nodeName, topRule, pathTokens);
+
   const id = String(topRule.ruleId || "").toLowerCase();
   const node = String(nodeName || "").toLowerCase();
   const call = topRule.callToken;
@@ -808,7 +1011,7 @@ function matchesPublicAuctionLen(rule, auctionLen) {
   return true;
 }
 
-function buildBrillTdslExplanation(node, topRule, pathTokens) {
+function buildBrillTdslExplanation(node, topRule, pathTokens, systemName = "brill_minus") {
   const publicAuctionLen = Array.isArray(pathTokens) ? pathTokens.length : 0;
   const sameCallRules = (node?.rules || []).filter(
     (r) => !r.isNegative && r.callToken === topRule.callToken && (r === topRule || matchesPublicAuctionLen(r, publicAuctionLen)),
@@ -845,7 +1048,7 @@ function buildBrillTdslExplanation(node, topRule, pathTokens) {
 
   const requires = reqBranches.join(" | ");
   const clauseText = dispBranches.join(" or ");
-  const { means, alert } = inferBrillMeansAndAlert(node?.name || "", topRule, pathTokens);
+  const { means, alert } = inferBrillMeansAndAlert(node?.name || "", topRule, pathTokens, systemName);
 
   let explanation = "";
   if (alert && means) {
@@ -898,7 +1101,7 @@ export function describeTdslCallAtHistory(tree, historyTokens = [], rawCallToken
   const topRule = hasUnconditional
     ? matching.find((r) => (r.conditions || []).length === 0)
     : matching[0];
-  return buildBrillTdslExplanation(node, topRule, pathTokens);
+  return buildBrillTdslExplanation(node, topRule, pathTokens, tree?.name || DEFAULT_TDSL_SYSTEM_ID);
 }
 
 /**
@@ -995,7 +1198,7 @@ export function evaluateTdslTree(tree, context) {
   const top = winners[0];
   const durationMs = Math.max(1, Math.round(performance.now() - started));
   const buildActionForRule = (rule) => {
-    const exp = buildBrillTdslExplanation(node, rule, pathTokens);
+    const exp = buildBrillTdslExplanation(node, rule, pathTokens, tree?.name || DEFAULT_TDSL_SYSTEM_ID);
     return {
       exp,
       action: {
@@ -1080,9 +1283,13 @@ function writeSavedCustomTdsl(storageKey, text) {
 }
 
 export class TdslBidder {
-  constructor({ url = DEFAULT_TDSL_URL, storageKey = TDSL_CUSTOM_STORAGE_KEY, onStatus } = {}) {
-    this.url = url;
-    this.storageKey = storageKey;
+  constructor({ systemId = DEFAULT_TDSL_SYSTEM_ID, url, storageKey, onStatus } = {}) {
+    const meta = getTdslSystemMeta(systemId);
+    this.systemId = meta.id;
+    this.systemLabel = meta.label;
+    this.fileName = meta.fileName;
+    this.url = url || meta.url;
+    this.storageKey = storageKey || meta.storageKey;
     this.onStatus = onStatus;
     this.status = "idle"; // "idle" | "loading" | "ready" | "error"
     this.tree = null;
@@ -1091,6 +1298,17 @@ export class TdslBidder {
     this.isCustom = false;
     this.error = null;
     this.loadPromise = null;
+    this.loadGeneration = 0;
+  }
+
+  getSystemMeta() {
+    return {
+      id: this.systemId,
+      label: this.systemLabel,
+      fileName: this.fileName,
+      url: this.url,
+      storageKey: this.storageKey,
+    };
   }
 
   setStatus(status, error = null) {
@@ -1099,26 +1317,55 @@ export class TdslBidder {
     this.onStatus?.(status, {
       tree: this.tree,
       error,
-      name: this.tree?.name || "brill_minus",
+      systemId: this.systemId,
+      label: this.systemLabel,
+      fileName: this.fileName,
+      name: this.tree?.name || this.systemId,
       nodeCount: this.tree?.nodeCount || 0,
       ruleCount: this.tree?.ruleCount || 0,
       isCustom: this.isCustom,
     });
   }
 
+  setSystem(systemId) {
+    const meta = getTdslSystemMeta(systemId);
+    const sameSystem = meta.id === this.systemId && this.url === meta.url && this.storageKey === meta.storageKey;
+    if (sameSystem && (this.status === "ready" || this.status === "loading")) {
+      return this.loadPromise || Promise.resolve(this.tree);
+    }
+    this.systemId = meta.id;
+    this.systemLabel = meta.label;
+    this.fileName = meta.fileName;
+    this.url = meta.url;
+    this.storageKey = meta.storageKey;
+    this.tree = null;
+    this.defaultText = null;
+    this.sourceText = null;
+    this.isCustom = false;
+    this.error = null;
+    this.loadPromise = null;
+    this.status = "idle";
+    return this.init();
+  }
+
   async init() {
     if (this.loadPromise) return this.loadPromise;
+    const generation = ++this.loadGeneration;
+    const targetUrl = this.url;
+    const targetStorageKey = this.storageKey;
+    const targetLabel = this.systemLabel;
     this.setStatus("loading", null);
-    this.loadPromise = (async () => {
+    const promise = (async () => {
       try {
-        const response = await fetch(new URL(this.url, document.baseURI), { cache: "no-store" });
+        const response = await fetch(new URL(targetUrl, document.baseURI), { cache: "no-store" });
         if (!response.ok) {
           throw new Error(`Failed to fetch TDSL system (${response.status})`);
         }
         const bundledText = await response.text();
+        if (generation !== this.loadGeneration) return this.tree;
         this.defaultText = bundledText;
 
-        const savedCustom = readSavedCustomTdsl(this.storageKey);
+        const savedCustom = readSavedCustomTdsl(targetStorageKey);
         if (savedCustom) {
           try {
             this.tree = parseTreeDsl(savedCustom);
@@ -1127,8 +1374,8 @@ export class TdslBidder {
             this.setStatus("ready", null);
             return this.tree;
           } catch (customError) {
-            console.warn("Saved custom TDSL failed to parse; falling back to bundled Brill minus.", customError);
-            writeSavedCustomTdsl(this.storageKey, null);
+            console.warn(`Saved custom TDSL failed to parse; falling back to bundled ${targetLabel}.`, customError);
+            writeSavedCustomTdsl(targetStorageKey, null);
           }
         }
 
@@ -1138,11 +1385,14 @@ export class TdslBidder {
         this.setStatus("ready", null);
         return this.tree;
       } catch (error) {
-        this.setStatus("error", error);
+        if (generation === this.loadGeneration) {
+          this.setStatus("error", error);
+        }
         throw error;
       }
     })();
-    return this.loadPromise;
+    this.loadPromise = promise;
+    return promise;
   }
 
   applyCustomText(text, { persist = true } = {}) {

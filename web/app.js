@@ -27,7 +27,7 @@ import { auditAuctionExplanations } from "./explanation-audit.js";
 import { estimateSeatFromAuction } from "./bid-estimation.js";
 import { formatBidSuggestion, formatPlaySuggestion } from "./suggestion-explain.js";
 import { formatPostmortemText } from "./postmortem-export.js";
-import { annotateAuctionWithTdsl } from "./tdsl.js";
+import { annotateAuctionWithTdsl, getTdslSystemMeta, normalizeTdslSystemId } from "./tdsl.js";
 import {
   extractPbnMetadata,
   formatDealPbn,
@@ -90,6 +90,12 @@ function saveShowAllHands(enabled) {
 }
 
 function loadSavedBiddingSystem() {
+  try {
+    const raw = window.localStorage?.getItem(BIDDING_SYSTEM_STORAGE_KEY);
+    if (raw) return normalizeTdslSystemId(raw);
+  } catch {
+    // Ignore storage errors
+  }
   return "brill_minus";
 }
 
@@ -1502,6 +1508,11 @@ function resetHybridDefaults() {
 function renderBiddingSystemControls() {
   const badge = $("#bidding-system-badge");
   const detail = $("#bidding-system-detail");
+  const select = $("#bidding-system-select");
+  const meta = getTdslSystemMeta(bot.biddingSystem);
+  if (select && select.value !== meta.id) {
+    select.value = meta.id;
+  }
   if (!badge || !detail) return;
 
   badge.classList.remove("is-tdsl-ok", "is-remote-err");
@@ -1509,17 +1520,17 @@ function renderBiddingSystemControls() {
     const rules = bot.tdslDetail?.ruleCount ?? bot.tdsl.tree?.ruleCount ?? 0;
     const nodes = bot.tdslDetail?.nodeCount ?? bot.tdsl.tree?.nodeCount ?? 0;
     const isCustom = Boolean(bot.tdslDetail?.isCustom ?? bot.tdsl?.isCustom);
-    badge.textContent = isCustom ? "Local edit" : "Brill minus + DDS";
+    badge.textContent = isCustom ? "Local edit" : `${meta.label} + DDS`;
     badge.classList.add("is-tdsl-ok");
     const editTag = isCustom ? " · local override saved" : "";
-    detail.innerHTML = `<strong>Brill minus + Hybrid DDS</strong> (<code>brill_minus.tdsl</code>, ${rules.toLocaleString()} rules · ${nodes.toLocaleString()} nodes${editTag}). TDSL handles system grammar; Hybrid DDS arbitrates high-level competitive &amp; close judgment spots and uncovered sequences.`;
+    detail.innerHTML = `<strong>${escapeHTML(meta.label)} + Hybrid DDS</strong> (<code>${escapeHTML(meta.fileName)}</code>, ${rules.toLocaleString()} rules · ${nodes.toLocaleString()} nodes${editTag}). TDSL handles system grammar; Hybrid DDS arbitrates high-level competitive &amp; close judgment spots and uncovered sequences.`;
   } else if (bot.tdslStatus === "error") {
     badge.textContent = "TDSL error";
     badge.classList.add("is-remote-err");
-    detail.textContent = `Could not load brill_minus.tdsl (${bot.tdslDetail?.error?.message || "unknown error"}). Falling through to BEN / Hybrid.`;
+    detail.textContent = `Could not load ${meta.fileName} (${bot.tdslDetail?.error?.message || "unknown error"}). Falling through to BEN / Hybrid.`;
   } else {
     badge.textContent = "Loading";
-    detail.innerHTML = `Loading <strong>Brill minus + Hybrid DDS</strong> (<code>brill_minus.tdsl</code>)…`;
+    detail.innerHTML = `Loading <strong>${escapeHTML(meta.label)} + Hybrid DDS</strong> (<code>${escapeHTML(meta.fileName)}</code>)…`;
   }
 }
 
@@ -1975,9 +1986,10 @@ function buildCurrentPostmortemText() {
     return "";
   }
   const audit = auditAuctionExplanations(game.auctionLog, game.initialHands, [NORTH, EAST, SOUTH, WEST]);
+  const sysMeta = getTdslSystemMeta(bot.biddingSystem);
   const biddingSystemLabel = bot.tdsl?.isCustom
-    ? "Brill minus + Hybrid DDS (Local edit)"
-    : "Brill minus + Hybrid DDS";
+    ? `${sysMeta.label} + Hybrid DDS (Local edit)`
+    : `${sysMeta.label} + Hybrid DDS`;
   const opponentModeLabel = remoteBot.mode === "remote"
     ? `Remote (${remoteBot.capabilities?.engine || remoteBot.baseUrl || "Seat API"})`
     : "Local Bot";
@@ -3177,6 +3189,9 @@ function bindEvents() {
   });
   $("#open-tdsl-editor")?.addEventListener("click", () => {
     tdslEditor.open();
+  });
+  $("#bidding-system-select")?.addEventListener("change", (event) => {
+    setBiddingSystem(event.target.value);
   });
 }
 

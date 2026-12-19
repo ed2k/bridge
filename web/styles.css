@@ -6189,7 +6189,11 @@ button.card.is-illegal {
   }
 }
 
-/* === Brill minus TDSL Viewer & Local Editor === */
+/* === TDSL Viewer & Local Editor === */
+.bidding-system-select {
+  margin-bottom: 8px;
+}
+
 .bidding-system-actions {
   margin-top: 8px;
   display: flex;

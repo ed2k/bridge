@@ -2,7 +2,13 @@ import { cardRank, cardSuit, DENOMINATION_SHORT, handShape } from "./game.js";
 import { actionForBidId } from "./ben_features.js";
 import { BenEngine } from "./ben.js";
 import { HybridSearchClient, normalizeHybridOptions } from "./hybrid.js";
-import { TdslBidder, annotateAuctionWithTdsl } from "./tdsl.js";
+import {
+  DEFAULT_TDSL_SYSTEM_ID,
+  TdslBidder,
+  annotateAuctionWithTdsl,
+  getTdslSystemMeta,
+  normalizeTdslSystemId,
+} from "./tdsl.js";
 import { buildPlayTechniqueExplanation } from "./specialized-deals.js";
 import { explainFallbackBid } from "./fallback-explanations.js";
 import {
@@ -169,10 +175,11 @@ export class BridgeBot {
     this.hybridOptions = normalizeHybridOptions();
     this.hybridStatus = "idle";
     this.hybridDetail = {};
-    this.biddingSystem = "brill_minus"; // "brill_minus" | "ben_hybrid"
+    this.biddingSystem = DEFAULT_TDSL_SYSTEM_ID; // "brill_minus" | "blue_club" | "precision"
     this.tdslStatus = "idle";
     this.tdslDetail = {};
     this.tdsl = new TdslBidder({
+      systemId: this.biddingSystem,
       onStatus: (status, detail) => {
         this.tdslStatus = status;
         this.tdslDetail = detail;
@@ -231,17 +238,20 @@ export class BridgeBot {
     }
 
     this.benReady = this.ben.init().catch(() => "error");
-    if (this.biddingSystem === "brill_minus") this.tdsl.init().catch(() => {});
+    this.tdsl.setSystem(this.biddingSystem).catch(() => {});
     if (this.hybridOptions.enabled) this.hybrid.init().catch(() => {});
     this.refreshStatus();
     return this.status;
   }
 
-  setBiddingSystem() {
-    this.biddingSystem = "brill_minus";
-    if (this.tdslStatus === "idle") {
-      this.tdsl.init().catch(() => {});
-    }
+  getBiddingSystemMeta() {
+    return getTdslSystemMeta(this.biddingSystem);
+  }
+
+  setBiddingSystem(systemId = DEFAULT_TDSL_SYSTEM_ID) {
+    const nextId = normalizeTdslSystemId(systemId);
+    this.biddingSystem = nextId;
+    this.tdsl.setSystem(nextId).catch(() => {});
     this.refreshStatus();
     return this.biddingSystem;
   }
@@ -290,7 +300,7 @@ export class BridgeBot {
     if (!evaluation || !options.enabled || !options.search || (!options.dds && !options.pimc)) return null;
     if (this.hybridStatus === "error") throw this.hybrid.error || new Error("Hybrid worker is unavailable.");
     const candidates = evaluation.ranked;
-    const tdslTree = this.biddingSystem === "brill_minus" ? (this.tdsl?.tree || null) : null;
+    const tdslTree = this.tdsl?.tree || null;
     const result = await this.hybrid.evaluate({
       phase,
       seed: stableSeed(context),
@@ -334,7 +344,7 @@ export class BridgeBot {
   async evaluateBid(context, { emit = true } = {}) {
     const started = performance.now();
     let tdslFallbackNote = "";
-    if (this.biddingSystem === "brill_minus") {
+    if (this.tdsl) {
       const tdslResult = await this.tdsl.evaluate(context);
       if (tdslResult?.matched) {
         const plan = planTdslHybridArbitration(tdslResult, context);
@@ -350,10 +360,11 @@ export class BridgeBot {
             );
             const arbitrated = selectArbitratedBid({ plan, tdslResult, searchResult, context });
             if (arbitrated?.overridden) {
+              const sysLabel = this.getBiddingSystemMeta().label;
               const decision = {
                 ...tdslResult.decision,
                 engine: "TDSL+Hybrid",
-                model: `Brill minus + ${this.hybridLabel()}`,
+                model: `${sysLabel} + ${this.hybridLabel()}`,
                 selected: arbitrated.action,
                 candidates: searchResult.candidates.slice(0, 3),
                 durationMs: elapsedSince(started),
