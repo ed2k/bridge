@@ -438,10 +438,12 @@ function parseRuleLine(line) {
 
 /**
  * Parse .tdsl text into a prefix-tree bidding system matching ed2k/bid TreeDSL.
+ * Supports top-level `IMPORT <systemId>` and cross-system `ON <call>: GOTO <systemId>::<node>`.
  */
-export function parseTreeDsl(text) {
+export function parseTreeDsl(text, { importedTrees = null } = {}) {
   let name = "tree_dsl";
   let fallbackPath = null;
+  const imports = [];
   const nodes = new Map();
   let rootName = "root";
   let ruleCount = 0;
@@ -471,6 +473,15 @@ export function parseTreeDsl(text) {
       }
       if (stripped.startsWith("FALLBACK ")) {
         fallbackPath = stripped.slice("FALLBACK ".length).trim();
+        continue;
+      }
+      if (stripped.startsWith("IMPORT ")) {
+        const rawImport = stripped.slice("IMPORT ".length).trim();
+        const importKey = rawImport.toLowerCase();
+        if (!rawImport || !Object.prototype.hasOwnProperty.call(TDSL_SYSTEMS, importKey)) {
+          throw new Error(`TDSL line ${lineno}: unknown IMPORT system "${rawImport}".`);
+        }
+        if (!imports.includes(importKey)) imports.push(importKey);
         continue;
       }
       const nodeMatch = stripped.match(/^NODE\s+(\S+):$/);
@@ -536,21 +547,76 @@ export function parseTreeDsl(text) {
 
   for (const [nodeName, node] of nodes.entries()) {
     for (const [callTok, target] of node.transitions.entries()) {
-      if (target !== FALLBACK_NODE_NAME && !nodes.has(target)) {
+      if (target === FALLBACK_NODE_NAME) continue;
+      const sepIdx = target.indexOf("::");
+      if (sepIdx !== -1) {
+        const refSys = target.slice(0, sepIdx).trim().toLowerCase();
+        const refNode = target.slice(sepIdx + 2).trim();
+        if (!refSys || !refNode) {
+          throw new Error(`TDSL node "${nodeName}" transition ON ${callTok} has malformed cross-system target "${target}".`);
+        }
+        if (!imports.includes(refSys)) {
+          throw new Error(`TDSL node "${nodeName}" transition ON ${callTok} targets "${target}" without declaring "IMPORT ${refSys}".`);
+        }
+        continue;
+      }
+      if (!nodes.has(target)) {
         throw new Error(`TDSL node "${nodeName}" transition ON ${callTok} targets unknown node "${target}".`);
       }
     }
   }
 
-  return {
+  const tree = {
     name,
     fallbackPath,
+    imports,
+    importedTrees: new Map(),
     rootName,
     nodes,
     nodeCount: nodes.size,
     namedNodeCount: [...nodes.values()].filter((n) => n.isNamed).length,
     ruleCount,
   };
+
+  if (importedTrees) {
+    linkTdslImports(tree, importedTrees);
+  }
+
+  return tree;
+}
+
+/**
+ * Links parsed imported trees onto a parent TDSL tree and validates that all
+ * cross-system `GOTO <system>::<node>` targets exist in their imported trees.
+ */
+export function linkTdslImports(tree, importedTrees) {
+  if (!tree || !tree.nodes) return tree;
+  if (!(tree.importedTrees instanceof Map)) {
+    tree.importedTrees = new Map();
+  }
+  const entries = importedTrees instanceof Map
+    ? [...importedTrees.entries()]
+    : Object.entries(importedTrees || {});
+  for (const [rawKey, refTree] of entries) {
+    if (!refTree || !refTree.nodes) continue;
+    const key = String(rawKey || "").trim().toLowerCase();
+    if (!key) continue;
+    tree.importedTrees.set(key, refTree);
+  }
+
+  for (const [nodeName, node] of tree.nodes.entries()) {
+    for (const [callTok, target] of node.transitions.entries()) {
+      const sepIdx = typeof target === "string" ? target.indexOf("::") : -1;
+      if (sepIdx === -1) continue;
+      const refSys = target.slice(0, sepIdx).trim().toLowerCase();
+      const refNode = target.slice(sepIdx + 2).trim();
+      const refTree = tree.importedTrees.get(refSys);
+      if (refTree && !refTree.nodes.has(refNode)) {
+        throw new Error(`TDSL node "${nodeName}" transition ON ${callTok} targets unknown node "${refNode}" in imported system "${refSys}".`);
+      }
+    }
+  }
+  return tree;
 }
 
 /**
@@ -642,27 +708,59 @@ export function indexTdslSections(text) {
   return sections;
 }
 
+function resolveTdslTransition(currentTree, rootTree, target) {
+  if (!target || target === FALLBACK_NODE_NAME) return null;
+  const sepIdx = target.indexOf("::");
+  if (sepIdx !== -1) {
+    const refSys = target.slice(0, sepIdx).trim().toLowerCase();
+    const refNode = target.slice(sepIdx + 2).trim();
+    const nextTree = currentTree?.importedTrees?.get(refSys) || rootTree?.importedTrees?.get(refSys) || null;
+    if (nextTree && nextTree.nodes && nextTree.nodes.has(refNode)) {
+      return { tree: nextTree, nodeName: refNode };
+    }
+    return null;
+  }
+  if (currentTree && currentTree.nodes && currentTree.nodes.has(target)) {
+    return { tree: currentTree, nodeName: target };
+  }
+  return null;
+}
+
 export function traceTdslNode(tree, historyTokens) {
+  let currentTree = tree;
   let current = tree.rootName;
   const path = [];
   for (const tok of historyTokens) {
     path.push(tok);
-    const node = tree.nodes.get(current);
+    const node = currentTree && current !== FALLBACK_NODE_NAME ? currentTree.nodes.get(current) : null;
     if (!node) {
       current = FALLBACK_NODE_NAME;
+      currentTree = null;
       continue;
     }
-    let next = node.transitions.get(tok);
-    if (!next || !tree.nodes.has(next)) {
-      next = node.transitions.get("*");
+    let resolved = resolveTdslTransition(currentTree, tree, node.transitions.get(tok));
+    if (!resolved) {
+      resolved = resolveTdslTransition(currentTree, tree, node.transitions.get("*"));
     }
-    if (!next || !tree.nodes.has(next)) {
+    if (!resolved) {
       current = FALLBACK_NODE_NAME;
+      currentTree = null;
     } else {
-      current = next;
+      currentTree = resolved.tree;
+      current = resolved.nodeName;
     }
   }
-  return { nodeName: current, pathTokens: path };
+  const delegated = Boolean(currentTree && currentTree !== tree && current !== FALLBACK_NODE_NAME);
+  const resolvedNode = currentTree && current !== FALLBACK_NODE_NAME ? currentTree.nodes.get(current) || null : null;
+  return {
+    nodeName: delegated ? `${currentTree.name}::${current}` : current,
+    localNodeName: current,
+    node: resolvedNode,
+    ownerTree: currentTree,
+    ownerSystemName: currentTree?.name || tree?.name || DEFAULT_TDSL_SYSTEM_ID,
+    delegated,
+    pathTokens: path,
+  };
 }
 
 function ruleMatches(rule, feats) {
@@ -1083,10 +1181,8 @@ export function describeTdslCallAtHistory(tree, historyTokens = [], rawCallToken
   } catch {
     return null;
   }
-  const { nodeName, pathTokens } = traceTdslNode(tree, historyTokens);
-  if (nodeName === FALLBACK_NODE_NAME) return null;
-  const node = tree.nodes.get(nodeName);
-  if (!node || !node.rules.length) return null;
+  const { nodeName, pathTokens, node, ownerSystemName } = traceTdslNode(tree, historyTokens);
+  if (nodeName === FALLBACK_NODE_NAME || !node || !node.rules.length) return null;
 
   const auctionLen = historyTokens.length;
   const matching = node.rules.filter(
@@ -1101,7 +1197,8 @@ export function describeTdslCallAtHistory(tree, historyTokens = [], rawCallToken
   const topRule = hasUnconditional
     ? matching.find((r) => (r.conditions || []).length === 0)
     : matching[0];
-  return buildBrillTdslExplanation(node, topRule, pathTokens, tree?.name || DEFAULT_TDSL_SYSTEM_ID);
+  const exp = buildBrillTdslExplanation(node, topRule, pathTokens, ownerSystemName);
+  return { ...exp, ruleSet: nodeName };
 }
 
 /**
@@ -1137,8 +1234,7 @@ export function annotateAuctionWithTdsl(tree, auctionLog = []) {
 export function evaluateTdslTree(tree, context) {
   const started = performance.now();
   const historyTokens = auctionLogToTdslTokens(context.auctionLog);
-  const { nodeName, pathTokens } = traceTdslNode(tree, historyTokens);
-  const node = nodeName !== FALLBACK_NODE_NAME ? tree.nodes.get(nodeName) : null;
+  const { nodeName, pathTokens, node, ownerSystemName } = traceTdslNode(tree, historyTokens);
 
   if (!node || !node.rules.length) {
     return {
@@ -1198,16 +1294,17 @@ export function evaluateTdslTree(tree, context) {
   const top = winners[0];
   const durationMs = Math.max(1, Math.round(performance.now() - started));
   const buildActionForRule = (rule) => {
-    const exp = buildBrillTdslExplanation(node, rule, pathTokens, tree?.name || DEFAULT_TDSL_SYSTEM_ID);
+    const exp = buildBrillTdslExplanation(node, rule, pathTokens, ownerSystemName);
+    const ruleSet = nodeName || exp.ruleSet;
     return {
-      exp,
+      exp: { ...exp, ruleSet },
       action: {
         ...rule.action,
         explanation: exp.explanation,
         ...(exp.requires ? { requires: exp.requires } : {}),
         ...(exp.means ? { means: exp.means } : {}),
         ...(exp.alert ? { alert: true } : {}),
-        ruleSet: exp.ruleSet,
+        ruleSet,
       },
     };
   };
@@ -1299,6 +1396,53 @@ export class TdslBidder {
     this.error = null;
     this.loadPromise = null;
     this.loadGeneration = 0;
+    this.importCache = new Map();
+  }
+
+  async loadImportsForTree(tree, visited = new Set()) {
+    if (!tree || !Array.isArray(tree.imports) || !tree.imports.length) return tree;
+    const loadedMap = new Map();
+    for (const rawId of tree.imports) {
+      const importId = normalizeTdslSystemId(rawId);
+      if (visited.has(importId)) continue;
+      if (this.importCache.has(importId)) {
+        loadedMap.set(importId, this.importCache.get(importId));
+        continue;
+      }
+      const meta = TDSL_SYSTEMS[importId];
+      if (!meta) continue;
+      visited.add(importId);
+      try {
+        let importedTree = null;
+        const savedCustom = readSavedCustomTdsl(meta.storageKey);
+        if (savedCustom) {
+          try {
+            importedTree = parseTreeDsl(savedCustom);
+          } catch {
+            importedTree = null;
+          }
+        }
+        if (!importedTree) {
+          const response = await fetch(new URL(meta.url, document.baseURI), { cache: "no-store" });
+          if (!response.ok) {
+            throw new Error(`Failed to fetch imported TDSL system ${importId} (${response.status})`);
+          }
+          const bundledText = await response.text();
+          importedTree = parseTreeDsl(bundledText);
+        }
+        if (importedTree.imports?.length) {
+          await this.loadImportsForTree(importedTree, visited);
+        }
+        this.importCache.set(importId, importedTree);
+        loadedMap.set(importId, importedTree);
+      } catch (importError) {
+        console.warn(`Failed to load imported TDSL system "${importId}":`, importError);
+      }
+    }
+    if (loadedMap.size) {
+      linkTdslImports(tree, loadedMap);
+    }
+    return tree;
   }
 
   getSystemMeta() {
@@ -1368,7 +1512,10 @@ export class TdslBidder {
         const savedCustom = readSavedCustomTdsl(targetStorageKey);
         if (savedCustom) {
           try {
-            this.tree = parseTreeDsl(savedCustom);
+            const customTree = parseTreeDsl(savedCustom);
+            await this.loadImportsForTree(customTree, new Set([this.systemId]));
+            if (generation !== this.loadGeneration) return this.tree;
+            this.tree = customTree;
             this.sourceText = savedCustom;
             this.isCustom = savedCustom !== bundledText;
             this.setStatus("ready", null);
@@ -1379,7 +1526,10 @@ export class TdslBidder {
           }
         }
 
-        this.tree = parseTreeDsl(bundledText);
+        const parsedTree = parseTreeDsl(bundledText);
+        await this.loadImportsForTree(parsedTree, new Set([this.systemId]));
+        if (generation !== this.loadGeneration) return this.tree;
+        this.tree = parsedTree;
         this.sourceText = bundledText;
         this.isCustom = false;
         this.setStatus("ready", null);
@@ -1398,6 +1548,15 @@ export class TdslBidder {
   applyCustomText(text, { persist = true } = {}) {
     const normalized = String(text ?? "");
     const parsedTree = parseTreeDsl(normalized);
+    if (parsedTree.imports?.length) {
+      if (this.importCache.size) {
+        linkTdslImports(parsedTree, this.importCache);
+      }
+      const missing = parsedTree.imports.some((id) => !this.importCache.has(id));
+      if (missing) {
+        this.loadImportsForTree(parsedTree, new Set([this.systemId])).catch(() => {});
+      }
+    }
     const matchesDefault = this.defaultText != null && normalized === this.defaultText;
     this.tree = parsedTree;
     this.sourceText = normalized;
@@ -1422,7 +1581,9 @@ export class TdslBidder {
       await this.init();
       return { tree: this.tree, isCustom: false };
     }
-    this.tree = parseTreeDsl(this.defaultText);
+    const parsedTree = parseTreeDsl(this.defaultText);
+    await this.loadImportsForTree(parsedTree, new Set([this.systemId]));
+    this.tree = parsedTree;
     this.sourceText = this.defaultText;
     this.isCustom = false;
     this.setStatus("ready", null);
