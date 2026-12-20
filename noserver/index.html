@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Double Dummy Solver — Standalone Web Edition</title>
+  <link rel="stylesheet" href="./css/styles.css" />
+</head>
+<body>
+  <header class="app-header">
+    <div class="brand">
+      <span class="brand-suit">♠</span>
+      <div>
+        <h1>Double Dummy Solver</h1>
+        <p class="brand-sub">100% Client-Side HTML/JS + WebAssembly DDS</p>
+      </div>
+    </div>
+
+    <nav class="main-nav" aria-label="Primary views">
+      <button class="nav-tab is-active" data-tab="solver">Solver</button>
+      <button class="nav-tab" data-tab="scoreboard">Scoreboard</button>
+      <button class="nav-tab" data-tab="filter">Filter &amp; Report</button>
+      <button class="nav-tab" data-tab="custom">Custom Deal</button>
+    </nav>
+
+    <div class="top-actions">
+      <input type="file" id="fileInput" accept=".pbn,.lin,.txt" hidden />
+      <button class="btn btn-primary" id="btnOpenFile" title="Open PBN or BBO LIN file (or drag &amp; drop anywhere)">Open PBN / LIN</button>
+      <button class="btn" id="btnPasteOpen" title="Paste PBN text, LIN string, or BBO Handviewer URL">Paste</button>
+      <button class="btn" id="btnExportPbn" title="Export visible deals as PBN">Export PBN</button>
+      <button class="btn" id="btnExportLin" title="Export current board as BBO LIN">Export LIN</button>
+      <button class="btn" id="btnExportCsv" title="Export scoreboard as CSV">Export CSV</button>
+      <button class="btn" id="btnPrint" title="Print current view">Print</button>
+      <button class="btn" id="btnResetSamples" title="Reload built-in sample boards">Samples</button>
+    </div>
+  </header>
+
+  <div class="status-bar" id="statusBar" role="status" aria-live="polite">
+    Loading Double Dummy Solver...
+  </div>
+
+  <main class="app-main">
+    <section class="tab-pane is-active" id="tab-solver"></section>
+    <section class="tab-pane" id="tab-scoreboard"></section>
+    <section class="tab-pane" id="tab-filter"></section>
+    <section class="tab-pane" id="tab-custom"></section>
+  </main>
+
+  <dialog id="pasteModal" class="app-modal">
+    <div class="modal-card">
+      <h3>Paste PBN, BBO LIN, or Handviewer URL</h3>
+      <p class="muted">Supports multi-board PBN files, BBO <code>.lin</code> strings, or <code>bridgebase.com/tools/handviewer.html</code> URLs.</p>
+      <textarea id="pasteText" rows="10" placeholder="Paste PBN or LIN content here..."></textarea>
+      <div class="modal-actions">
+        <button class="btn" id="btnPasteCancel">Cancel</button>
+        <button class="btn btn-primary" id="btnPasteConfirm">Import Deals</button>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog id="contractModal" class="app-modal">
+    <div class="modal-card modal-sm">
+      <h3>Change Contract</h3>
+      <div class="modal-form-grid">
+        <label>Level
+          <select id="mcLevel">
+            <option value="1">1</option>
+            <option value="2">2</option>
+            <option value="3">3</option>
+            <option value="4">4</option>
+            <option value="5">5</option>
+            <option value="6">6</option>
+            <option value="7">7</option>
+          </select>
+        </label>
+        <label>Strain
+          <select id="mcDenom">
+            <option value="4">NT</option>
+            <option value="3">♠ Spades</option>
+            <option value="2">♥ Hearts</option>
+            <option value="1">♦ Diamonds</option>
+            <option value="0">♣ Clubs</option>
+          </select>
+        </label>
+        <label>Declarer
+          <select id="mcDeclarer">
+            <option value="0">North</option>
+            <option value="1">East</option>
+            <option value="2">South</option>
+            <option value="3">West</option>
+          </select>
+        </label>
+        <label>Doubled
+          <select id="mcDoubled">
+            <option value="0">Undoubled</option>
+            <option value="1">Doubled (X)</option>
+            <option value="2">Redoubled (XX)</option>
+          </select>
+        </label>
+      </div>
+      <div class="modal-actions">
+        <button class="btn" id="mcCancel">Cancel</button>
+        <button class="btn btn-primary" id="mcApply">Apply Contract</button>
+      </div>
+    </div>
+  </dialog>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>
