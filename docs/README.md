@@ -86,6 +86,8 @@ The `old/` directory is not served by the active application and preserves earli
 
 ## Licensing & Attribution
 
+Bridge Room is licensed under the **MIT + NO CLAUDE License (MITNC-1.0)** (`LicenseRef-MITNC-1.0`); see [`LICENSE`](../LICENSE) for the full text.
+
 Third-party attributions and full license texts are kept in `web/licenses/`:
 - **BEN** neural models and adapted encoders: GPL-3.0 (`web/licenses/BEN-GPL-3.0.txt`)
 - **DDS** Double Dummy Solver: Apache-2.0 (`web/licenses/DDS-APACHE-2.0.txt`) and MIT browser wrapper (`web/licenses/DDS-WRAPPER-MIT.txt`)
