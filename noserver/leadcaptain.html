@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Lead Captain — Standalone Web Edition</title>
+  <link rel="stylesheet" href="./css/styles.css" />
+  <link rel="stylesheet" href="./css/leadcaptain.css" />
+</head>
+<body>
+  <header class="app-header">
+    <div class="brand">
+      <span class="brand-suit">♣</span>
+      <div>
+        <h1>Lead Captain</h1>
+        <p class="brand-sub">Monte Carlo Opening Lead &amp; Bidding Simulator (100% Client-Side WASM DDS)</p>
+      </div>
+    </div>
+
+    <nav class="main-menubar" aria-label="Lead Captain menu">
+      <input type="file" id="lcSetupFileInput" accept=".json" hidden />
+      <input type="file" id="lcPbnFileInput" accept=".pbn,.lin,.txt" hidden />
+
+      <div class="lc-mode-pill" role="tablist" aria-label="Simulation Mode">
+        <button class="lc-mode-btn is-active" data-lc-mode="lead" role="tab" aria-selected="true">Opening Leads</button>
+        <button class="lc-mode-btn" data-lc-mode="bidding" role="tab" aria-selected="false">Bidding Decisions</button>
+      </div>
+
+      <div class="menu-dropdown" data-menu-wrap="lcfile">
+        <button class="nav-tab" data-menu-trigger="lcfile" aria-haspopup="true" aria-expanded="false">File ▾</button>
+        <div class="dropdown-panel dropdown-left" data-menu-panel="lcfile" role="menu" hidden>
+          <button class="dropdown-item" id="btnLcLoadSetup" role="menuitem">Load 4-Hand Setup (.json)...</button>
+          <button class="dropdown-item" id="btnLcSaveSetup" role="menuitem">Save 4-Hand Setup (.json)</button>
+          <div class="dropdown-sep"></div>
+          <button class="dropdown-item" id="btnLcImportPbn" role="menuitem">Import PBN / LIN for Bidding Analysis...</button>
+          <button class="dropdown-item" id="btnLcExportPbn" role="menuitem">Export Simulated Deals (PBN)</button>
+          <button class="dropdown-item" id="btnLcExportDealsCsv" role="menuitem">Export Simulated Deals (CSV)</button>
+          <button class="dropdown-item" id="btnLcExportSummaryCsv" role="menuitem">Export Results Table (CSV)</button>
+          <div class="dropdown-sep"></div>
+          <button class="dropdown-item" id="btnLcSendToDds" role="menuitem">Open Simulated Deals in DD Solver ↗</button>
+          <button class="dropdown-item" id="btnLcPrint" role="menuitem">Print Results</button>
+        </div>
+      </div>
+
+      <button class="nav-tab" id="btnLcPreview">Preview Deals</button>
+      <button class="nav-tab" id="btnLcTpAdj">TP Adjustments</button>
+      <button class="nav-tab" id="btnLcResetAll">Clear All</button>
+      <a class="nav-tab lc-nav-link" href="./bridgecaptain.html" target="_blank" rel="noopener noreferrer" title="Switch to Bridge Captain 6.2">♥ Bridge Captain ↗</a>
+      <a class="nav-tab lc-nav-link" href="./index.html" target="_blank" rel="noopener noreferrer" title="Switch to Double Dummy Solver">♠ DD Solver ↗</a>
+    </nav>
+  </header>
+
+  <div class="status-bar" id="lcStatusBar" role="status" aria-live="polite">
+    Loading DDS WebAssembly engine...
+  </div>
+
+  <main class="app-main lc-main">
+    <!-- Top Setup Row: 4-Seat Definitions + Simulation Controls -->
+    <section class="lc-top-grid">
+      <div class="card-panel">
+        <div class="panel-header">
+          <h3>Hand Definitions</h3>
+          <div class="btn-group">
+            <span class="muted" id="lcSetupHint">South is the fixed opening leader; East is declarer.</span>
+          </div>
+        </div>
+        <div class="lc-compass" id="lcCompass"></div>
+      </div>
+
+      <div class="card-panel">
+        <div class="panel-header">
+          <h3 id="lcControlsTitle">Opening Lead Simulation</h3>
+          <span class="badge" id="lcDdsBadge">Loading...</span>
+        </div>
+
+        <div id="lcContractsArea" class="lc-contracts-area"></div>
+
+        <div class="lc-sim-params">
+          <label class="field-col">Deals
+            <input type="number" id="lcDealCount" min="1" max="5000" value="50" />
+          </label>
+          <label class="field-col">Vulnerability
+            <select id="lcVul">
+              <option value="None">None</option>
+              <option value="NS">NS</option>
+              <option value="EW">EW</option>
+              <option value="Both">Both</option>
+            </select>
+          </label>
+          <label class="field-col">Dealer
+            <select id="lcDealer">
+              <option value="0">North</option>
+              <option value="1">East</option>
+              <option value="2">South</option>
+              <option value="3">West</option>
+            </select>
+          </label>
+        </div>
+
+        <div class="lc-sim-options">
+          <div class="btn-group">
+            <button class="btn btn-sm" data-quick-deals="25">25</button>
+            <button class="btn btn-sm" data-quick-deals="50">50</button>
+            <button class="btn btn-sm" data-quick-deals="100">100</button>
+            <button class="btn btn-sm" data-quick-deals="250">250</button>
+          </div>
+          <label class="checkbox-inline" title="Skip pre-dealing Always-Have cards and use pure random dealing">
+            <input type="checkbox" id="lcBruteForce" /> Brute Force
+          </label>
+        </div>
+
+        <div class="lc-run-bar">
+          <button class="btn btn-primary" id="btnLcRun">▶ Create Deals &amp; Run</button>
+          <button class="btn" id="btnLcStop" disabled>■ Stop</button>
+        </div>
+
+        <div class="lc-progress-wrap" id="lcProgressWrap" hidden>
+          <div class="lc-progress-track">
+            <div class="lc-progress-fill" id="lcProgressFill" style="width:0%"></div>
+          </div>
+          <div class="lc-progress-meta muted" id="lcProgressText"></div>
+        </div>
+
+        <div class="lc-stats-strip" id="lcStatsStrip"></div>
+      </div>
+    </section>
+
+    <!-- Results Workspace -->
+    <section class="card-panel lc-results-panel" id="lcResultsPanel"></section>
+  </main>
+
+  <!-- Define Hand / Pattern Modal -->
+  <dialog id="handModal" class="app-modal app-modal-xl">
+    <div class="modal-card">
+      <div class="panel-header">
+        <h3 id="handModalTitle">Define Hand</h3>
+        <div class="btn-group">
+          <button class="btn btn-sm" id="btnHmUsePatterns">Use Patterns</button>
+          <button class="btn btn-sm" id="btnHmUseFixed">Use Fixed 13 Cards</button>
+          <button class="btn btn-sm" id="btnHmCloseTop">✕</button>
+        </div>
+      </div>
+
+      <div id="handModalBody" class="lc-modal-body"></div>
+
+      <div class="modal-actions">
+        <button class="btn" id="btnHmCancel">Cancel</button>
+        <button class="btn btn-primary" id="btnHmSave">Apply Hand Definition</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- TP Adjustments Modal -->
+  <dialog id="tpModal" class="app-modal app-modal-lg">
+    <div class="modal-card">
+      <div class="panel-header">
+        <h3>Total Points (TP) Adjustments</h3>
+        <div class="btn-group">
+          <button class="btn btn-sm" id="btnTpReset">Reset Defaults</button>
+          <button class="btn btn-sm" id="btnTpCloseTop">✕</button>
+        </div>
+      </div>
+      <div id="tpModalBody" class="lc-modal-body"></div>
+      <div class="modal-actions">
+        <button class="btn" id="btnTpCancel">Cancel</button>
+        <button class="btn btn-primary" id="btnTpSave">Save Adjustments</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Preview Deals Modal -->
+  <dialog id="previewModal" class="app-modal app-modal-xl">
+    <div class="modal-card">
+      <div class="panel-header">
+        <h3>Preview Generated Deals</h3>
+        <button class="btn btn-sm" id="btnPrevCloseTop">✕</button>
+      </div>
+      <div id="previewModalBody" class="lc-modal-body"></div>
+      <div class="modal-actions">
+        <button class="btn" id="btnPrevOpenAllDds">Open All in DD Solver ↗</button>
+        <button class="btn btn-primary" id="btnPrevClose">Close</button>
+      </div>
+    </div>
+  </dialog>
+
+  <script type="module" src="./js/leadcaptain-app.js"></script>
+</body>
+</html>

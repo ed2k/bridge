@@ -20,7 +20,7 @@
       <input type="file" id="fileInput" accept=".pbn,.lin,.txt,.html,.htm" hidden />
 
       <div class="menu-dropdown" data-menu-wrap="file">
-        <button class="nav-tab" id="btnFileMenu" data-menu-trigger="file" aria-haspopup="true" aria-expanded="false">File ▾</button>
+        <button class="nav-tab" id="btnFileMenu" data-menu-trigger="file" aria-haspopup="true" aria-expanded="false"><span data-i18n="btnFile">File</span> ▾</button>
         <div class="dropdown-panel dropdown-left" data-menu-panel="file" role="menu" hidden>
           <button class="dropdown-item" id="btnOpenFile" data-i18n="btnOpenFile" role="menuitem">Open Bridge File...</button>
           <button class="dropdown-item" id="btnPasteOpen" data-i18n="btnPaste" role="menuitem">Paste PBN / LIN / URL...</button>
@@ -41,6 +41,8 @@
       <button class="nav-tab" data-tab="filter" data-i18n="tabFilter">Filter Deals</button>
       <button class="nav-tab" id="btnMenuChangeContract" data-i18n="contract">Change Contract</button>
       <button class="nav-tab" id="btnDownloadOpen" data-i18n="btnDownload">Download Results</button>
+      <a class="nav-tab" href="./leadcaptain.html" style="text-decoration:none;display:inline-flex;align-items:center" title="Open Lead Captain Monte Carlo Simulator">♣ Lead Captain ↗</a>
+      <a class="nav-tab" href="./bridgecaptain.html" style="text-decoration:none;display:inline-flex;align-items:center" title="Open Bridge Captain 6.2 Play &amp; Bidding">♥ Bridge Captain ↗</a>
 
       <div class="menu-dropdown" data-menu-wrap="settings">
         <button class="nav-tab" id="btnSettingsMenu" data-menu-trigger="settings" aria-haspopup="true" aria-expanded="false"><span data-i18n="btnSettings">Settings</span> ▾</button>
@@ -307,7 +309,7 @@
               <tr><td><code>←</code> / <code>→</code></td><td>Previous / Next deal</td></tr>
               <tr><td><code>Ctrl+Z</code> / <code>⌘+Z</code></td><td>Undo last played card</td></tr>
               <tr><td><code>?</code></td><td>Open Help &amp; About dialog</td></tr>
-              <tr><td><code>Esc</code></td><td>Close active dialog</td></tr>
+              <tr><td><code>Esc</code></td><td>Close active dialog or menu</td></tr>
             </tbody>
           </table>
         </div>

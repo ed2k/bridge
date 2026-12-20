@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Bridge Captain Help</title>
+  <link rel="stylesheet" href="./css/styles.css" />
+  <link rel="stylesheet" href="./css/bridgecaptain.css" />
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #f0f0f0;
+    }
+    #helpRoot,
+    #helpRoot .hh-shell {
+      width: 100vw;
+      height: 100vh;
+      border: 0;
+      border-radius: 0;
+    }
+  </style>
+</head>
+<body>
+  <div id="helpRoot"></div>
+  <script type="module">
+    import { ChmHelpViewer } from "./js/chm-viewer.js";
+
+    const params = new URLSearchParams(window.location.search);
+    const docKey = params.get("doc") === "biddefs" ? "biddefs" : "faq";
+    const meta = docKey === "biddefs"
+      ? { title: "Bridge Captain Help — Bid Definitions", url: "./help/BIDDEF/BIDDEF.html", storageKey: "biddefs" }
+      : { title: "Bridge Captain Help — Frequently Asked Questions", url: "./help/ANSWERS/ANSWERS.html", storageKey: "faq" };
+
+    document.title = meta.title;
+    const root = document.getElementById("helpRoot");
+    const viewer = new ChmHelpViewer(root, { url: meta.url, storageKey: meta.storageKey });
+    viewer.init().catch((err) => {
+      root.innerHTML = `<div style="padding:20px;font-family:Segoe UI,Arial,sans-serif;color:#b91c1c">Failed to load help: ${err.message}</div>`;
+    });
+  </script>
+</body>
+</html>

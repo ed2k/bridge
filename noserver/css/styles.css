@@ -393,6 +393,7 @@ textarea {
   border: 1px solid var(--border);
   border-radius: var(--radius);
   padding: 12px 14px;
+  min-width: 0;
 }
 
 .panel-header {
@@ -897,12 +898,23 @@ textarea {
   color: var(--accent);
 }
 
-.data-table tbody tr {
+.data-table tbody tr[data-open-deal],
+.data-table tbody tr[data-deal-id],
+.data-table tbody tr.is-clickable {
   cursor: pointer;
 }
 
 .data-table tbody tr:hover {
   background: rgba(56, 189, 248, 0.08);
+}
+
+#tab-filter .data-table th,
+#tab-filter .data-table td {
+  padding: 7px 8px;
+}
+
+#tab-filter .data-table th {
+  white-space: normal;
 }
 
 .data-table tbody tr.is-selected {

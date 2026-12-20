@@ -1,0 +1,250 @@
+<!doctype html>
+<html lang="en">
+
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Bridge Captain 6.2 — Standalone Web Edition</title>
+  <link rel="stylesheet" href="./css/styles.css" />
+  <link rel="stylesheet" href="./css/bridgecaptain.css" />
+</head>
+
+<body class="bc-classic">
+  <!-- Classic Bridge Captain Menu Bar -->
+  <header class="bc-menubar">
+    <div class="bc-brand">
+      <span class="bc-logo">♠</span>
+      <span class="bc-title" id="bcWindowTitle">Bridge Captain 6.2 — Standalone Web</span>
+    </div>
+
+    <nav class="bc-nav" aria-label="Bridge Captain Menu">
+      <input type="file" id="bcFileInput" accept=".pbn,.lin,.txt" hidden />
+
+      <div class="menu-dropdown" data-menu-wrap="main">
+        <button class="bc-menu-btn" data-menu-trigger="main">Main ▾</button>
+        <div class="dropdown-panel dropdown-left" data-menu-panel="main" hidden>
+          <button class="dropdown-item" id="miCcEditor">CC Editor (Ctrl+C)</button>
+          <button class="dropdown-item" id="miScoring">Scoring Analysis / Score Book (Ctrl+A)</button>
+          <button class="dropdown-item" id="miPrefs">Preferences (Ctrl+P)</button>
+          <button class="dropdown-item" id="miPractice">Practice Deals (Ctrl+D)</button>
+          <div class="dropdown-sep"></div>
+          <a class="dropdown-item" href="./index.html" target="_blank" rel="noopener">Open Double Dummy Solver ↗</a>
+          <a class="dropdown-item" href="./leadcaptain.html" target="_blank" rel="noopener">Open Lead Captain ↗</a>
+        </div>
+      </div>
+
+      <div class="menu-dropdown" data-menu-wrap="dealing">
+        <button class="bc-menu-btn" data-menu-trigger="dealing">Dealing ▾</button>
+        <div class="dropdown-panel dropdown-left" data-menu-panel="dealing" hidden>
+          <button class="dropdown-item" id="miNextHand">Next Hand (F2)</button>
+          <button class="dropdown-item" id="miPriorHand">Prior Hand (F3)</button>
+          <button class="dropdown-item" id="miDeleteHand">Delete This Hand (F4)</button>
+          <div class="dropdown-sep"></div>
+          <button class="dropdown-item" id="miSeed">Specify Random Seed (F5)...</button>
+          <button class="dropdown-item" id="miLoadFile">Select Bridge File (.pbn / .lin) (F6)...</button>
+          <div class="dropdown-sep"></div>
+          <button class="dropdown-item" id="miCopyDealPbn">Copy Just This Deal (PBN)</button>
+          <button class="dropdown-item" id="miExportAllPbn">Export Entire File (PBN)</button>
+        </div>
+      </div>
+
+      <div class="menu-dropdown" data-menu-wrap="review">
+        <button class="bc-menu-btn" data-menu-trigger="review">Review ▾</button>
+        <div class="dropdown-panel dropdown-left" data-menu-panel="review" hidden>
+          <button class="dropdown-item" id="miScoreBook">Score Book &amp; Match Results</button>
+          <button class="dropdown-item" id="miRubberPad">Show Rubber Score Pad</button>
+          <button class="dropdown-item" id="miZeroRubber">Zero Rubber Score Pad</button>
+          <div class="dropdown-sep"></div>
+          <button class="dropdown-item" id="miSendDds">Analyze This Deal in DD Solver ↗</button>
+        </div>
+      </div>
+
+      <div class="menu-dropdown" data-menu-wrap="playopt">
+        <button class="bc-menu-btn" data-menu-trigger="playopt">Play Options ▾</button>
+        <div class="dropdown-panel dropdown-left" data-menu-panel="playopt" hidden>
+          <button class="dropdown-item" id="miReplay">Replay Hand</button>
+          <button class="dropdown-item" id="miRebid">Rebid Hand</button>
+          <div class="dropdown-sep"></div>
+          <button class="dropdown-item" id="miShowAll">Show All 4 Hands (F8)</button>
+          <button class="dropdown-item" id="miHideOther">Hide Non-Playing Hands (F9)</button>
+          <button class="dropdown-item" id="miDdResult">Show DD Results</button>
+          <button class="dropdown-item" id="miSwapCc">Swap N-S &amp; E-W CCs (F11)</button>
+        </div>
+      </div>
+
+      <div class="menu-dropdown" data-menu-wrap="info">
+        <button class="bc-menu-btn" data-menu-trigger="info">Info ▾</button>
+        <div class="dropdown-panel dropdown-left" data-menu-panel="info" hidden>
+          <button class="dropdown-item" id="miFaq">Frequently Asked Questions</button>
+          <button class="dropdown-item" id="miBidDefHelp">Help on Bid Definitions</button>
+          <div class="dropdown-sep"></div>
+          <button class="dropdown-item" id="miReportProblem">Report Bidding Problem</button>
+          <button class="dropdown-item" id="miAboutBc">About Bridge Captain</button>
+          <div class="dropdown-sep"></div>
+          <a class="dropdown-item" href="https://www.bridgecaptain.com/" target="_blank"
+            rel="noopener noreferrer">Sailing Trip / Bridge Captain Web Site ↗</a>
+        </div>
+      </div>
+
+      <button class="bc-menu-btn" id="miAutoRun" title="Auto-bid and auto-play the rest of this hand">Auto Run</button>
+
+      <span class="bc-dds-pill" id="bcDdsStatus">Loading DDS...</span>
+    </nav>
+  </header>
+
+  <!-- Main Bridge Captain 6.2 Desktop Workspace -->
+  <main class="bc-desktop">
+    <!-- Left + Center Table -->
+    <section class="bc-table-grid">
+      <!-- Row 1: Top-Left Board Info | North Hand | Top-Right Contract/Tricks -->
+      <div class="bc-board-box" id="bcBoardBox"></div>
+      <div class="bc-hand-north" id="bcHandNorth"></div>
+      <div class="bc-contract-box" id="bcContractBox"></div>
+
+      <!-- Row 2: West Hand | Center Felt / Bidding / Result | East Hand -->
+      <div class="bc-hand-west" id="bcHandWest"></div>
+      <div class="bc-center-stage" id="bcCenterStage"></div>
+      <div class="bc-hand-east" id="bcHandEast"></div>
+
+      <!-- Row 3: South HCP & Hint | South Hand | 2x3 Quick Action Pad -->
+      <div class="bc-south-info" id="bcSouthInfo"></div>
+      <div class="bc-hand-south" id="bcHandSouth"></div>
+      <div class="bc-action-pad">
+        <button class="bc-pad-btn" id="btnNewHand">New Hand</button>
+        <button class="bc-pad-btn" id="btnDdResult">DD Result</button>
+        <button class="bc-pad-btn" id="btnOpenRm">Open Rm</button>
+        <button class="bc-pad-btn" id="btnClosedRm">Closed Rm</button>
+        <button class="bc-pad-btn" id="btnRebid">Rebid</button>
+        <button class="bc-pad-btn" id="btnReplay">Replay</button>
+      </div>
+    </section>
+
+    <!-- Far-Right Sidebar: Open/Closed Room Auction + Bid Definition Box -->
+    <aside class="bc-right-rail">
+      <div class="bc-room-tabs">
+        <button class="bc-room-tab is-active" id="tabOpenRoom">Open Room</button>
+        <button class="bc-room-tab" id="tabClosedRoom">Closed Room</button>
+      </div>
+      <div class="bc-auction-panel" id="bcAuctionPanel"></div>
+      <div class="bc-biddef-panel" id="bcBidDefPanel">
+        <div class="bc-biddef-hdr">Bid Definition Box</div>
+        <div class="bc-biddef-body" id="bcBidDefBody">Click any bid in the auction or press Hint during bidding to
+          inspect its meaning.</div>
+      </div>
+    </aside>
+  </main>
+
+  <div class="bc-statusbar" id="bcStatusBar">Ready — Deal a new hand or place your bid.</div>
+
+  <!-- Convention Card Editor Modal (Ctrl+C) -->
+  <dialog id="ccModal" class="app-modal app-modal-lg">
+    <div class="modal-card">
+      <div class="panel-header">
+        <h3>Convention Card Editor (N-S &amp; E-W)</h3>
+        <button class="btn btn-sm" id="btnCcCloseTop">✕</button>
+      </div>
+      <div id="ccModalBody"></div>
+      <div class="modal-actions">
+        <button class="btn" id="btnCcSwap">Swap N-S &amp; E-W</button>
+        <button class="btn" id="btnCcCancel">Cancel</button>
+        <button class="btn btn-primary" id="btnCcSave">Save Convention Cards</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Practice Hand Dealer Modal (Ctrl+D) -->
+  <dialog id="practiceModal" class="app-modal app-modal-lg">
+    <div class="modal-card">
+      <div class="panel-header">
+        <h3>Practice Hand Dealer</h3>
+        <button class="btn btn-sm" id="btnPracCloseTop">✕</button>
+      </div>
+      <div id="practiceModalBody"></div>
+      <div class="modal-actions">
+        <button class="btn" id="btnPracReset">Reset to Random</button>
+        <button class="btn" id="btnPracCancel">Cancel</button>
+        <button class="btn btn-primary" id="btnPracDeal">Apply &amp; Deal Practice Hand</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Score Book / Match Results Modal (Ctrl+A) -->
+  <dialog id="scoreBookModal" class="app-modal app-modal-lg">
+    <div class="modal-card">
+      <div class="panel-header">
+        <h3>Score Book &amp; Match Results</h3>
+        <button class="btn btn-sm" id="btnSbCloseTop">✕</button>
+      </div>
+      <div id="scoreBookBody"></div>
+      <div class="modal-actions">
+        <button class="btn" id="btnSbClear">Clear Session</button>
+        <button class="btn btn-primary" id="btnSbClose">Close</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Rubber Score Pad Modal -->
+  <dialog id="rubberModal" class="app-modal">
+    <div class="modal-card modal-sm">
+      <div class="panel-header">
+        <h3>Rubber Bridge Score Pad</h3>
+        <button class="btn btn-sm" id="btnRubCloseTop">✕</button>
+      </div>
+      <div id="rubberBody"></div>
+      <div class="modal-actions">
+        <button class="btn" id="btnRubZero">Zero Pad</button>
+        <button class="btn btn-primary" id="btnRubClose">Close</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Double Dummy Results Modal -->
+  <dialog id="ddModal" class="app-modal">
+    <div class="modal-card modal-sm">
+      <div class="panel-header">
+        <h3>Double Dummy Results</h3>
+        <button class="btn btn-sm" id="btnDdCloseTop">✕</button>
+      </div>
+      <div id="ddModalBody"></div>
+      <div class="modal-actions">
+        <button class="btn btn-primary" id="btnDdClose">Close</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Preferences Modal (Ctrl+P) -->
+  <dialog id="prefsModal" class="app-modal">
+    <div class="modal-card modal-sm">
+      <div class="panel-header">
+        <h3>Bridge Captain Preferences</h3>
+        <button class="btn btn-sm" id="btnPrefCloseTop">✕</button>
+      </div>
+      <div id="prefsBody" class="bc-prefs-grid"></div>
+      <div class="modal-actions">
+        <button class="btn" id="btnPrefCancel">Cancel</button>
+        <button class="btn btn-primary" id="btnPrefSave">Save</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Info / Help / About Modal -->
+  <dialog id="infoModal" class="app-modal app-modal-xl">
+    <div class="modal-card">
+      <div class="panel-header">
+        <h3 id="infoModalTitle">Bridge Captain Info</h3>
+        <div class="btn-group">
+          <a class="btn btn-sm" id="btnInfoOpenTab" href="#" target="_blank" rel="noopener" hidden>Open in New Tab ↗</a>
+          <button class="btn btn-sm" id="btnInfoCloseTop">✕</button>
+        </div>
+      </div>
+      <div id="infoModalBody" style="max-height:74vh;overflow-y:auto;overflow-x:hidden"></div>
+      <div class="modal-actions">
+        <button class="btn btn-primary" id="btnInfoClose">Close</button>
+      </div>
+    </div>
+  </dialog>
+
+  <script type="module" src="./js/bridgecaptain-app.js"></script>
+</body>
+
+</html>

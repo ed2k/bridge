@@ -569,7 +569,7 @@ function renderSolver() {
         <button class="btn" id="btnPrevDeal" ${dealIdx <= 0 ? "disabled" : ""}>◀ ${escapeHtml(tr("prior"))}</button>
         <span class="deal-counter">${escapeHtml(tr("board"))} #${escapeHtml(deal.board)} (<strong>${dealIdx + 1}/${list.length}</strong>)</span>
         <button class="btn" id="btnNextDeal" ${dealIdx >= list.length - 1 ? "disabled" : ""}>${escapeHtml(tr("next"))} ▶</button>
-        <button class="btn" id="btnJumpDeal">Jump...</button>
+        <button class="btn" id="btnJumpDeal">${escapeHtml(tr("jump"))}</button>
       </div>
       <div class="btn-group">
         <button class="btn btn-primary" id="btnDdPlay" ${p.currentSeat == null ? "disabled" : ""}>${escapeHtml(tr("ddPlay"))}</button>
@@ -1073,8 +1073,12 @@ function renderFilterReport() {
   container.querySelector("#btnApplyFilter")?.addEventListener("click", () => {
     const filtered = filterDeals(appState.deals, appState.filterCriteria);
     appState.filteredIds = new Set(filtered.map((d) => d.id));
-    if (filtered.length) selectDeal(filtered[0].id);
-    else renderAll();
+    if (filtered.length) {
+      switchTab("solver");
+      selectDeal(filtered[0].id);
+    } else {
+      renderAll();
+    }
     setStatus(`Filter active: showing ${filtered.length} of ${appState.deals.length} deals.`);
   });
   container.querySelector("#btnClearFilter")?.addEventListener("click", () => {
@@ -1524,8 +1528,16 @@ async function bootstrap() {
     switchTab("custom");
   });
 
-  // Global keyboard shortcuts (F1 comments, F6 4-hands, Arrows, Ctrl/Cmd+Z undo, ? help)
+  // Global keyboard shortcuts (Esc menus, F1 comments, F6 4-hands, Arrows, Ctrl/Cmd+Z undo, ? help)
   document.addEventListener("keydown", async (e) => {
+    if (e.key === "Escape") {
+      const anyMenuOpen = [...document.querySelectorAll("[data-menu-panel]")].some((p) => !p.hidden);
+      if (anyMenuOpen) {
+        closeAllMenus();
+        e.preventDefault();
+        return;
+      }
+    }
     const tag = document.activeElement?.tagName;
     const inField = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
     if (e.key === "F1") {

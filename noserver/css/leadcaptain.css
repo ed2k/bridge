@@ -1,0 +1,477 @@
+/* Lead Captain standalone page extensions */
+
+.lc-main {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.lc-mode-pill {
+  display: inline-flex;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 2px;
+  gap: 2px;
+  margin-right: 6px;
+}
+
+.lc-mode-btn {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  padding: 6px 12px;
+  border-radius: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+
+.lc-mode-btn.is-active {
+  background: var(--accent-strong);
+  color: #fff;
+}
+
+.lc-nav-link {
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+}
+
+.lc-top-grid {
+  display: grid;
+  grid-template-columns: minmax(420px, 1.35fr) minmax(320px, 1fr);
+  gap: 14px;
+  align-items: start;
+}
+
+@media (max-width: 960px) {
+  .lc-top-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* 4-Seat Compass */
+.lc-compass {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-rows: auto auto auto;
+  gap: 10px;
+}
+
+.lc-seat-card {
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.lc-seat-card.pos-n { grid-column: 2; grid-row: 1; }
+.lc-seat-card.pos-w { grid-column: 1; grid-row: 2; }
+.lc-seat-card.pos-e { grid-column: 3; grid-row: 2; }
+.lc-seat-card.pos-s { grid-column: 2; grid-row: 3; }
+
+.lc-compass-center {
+  grid-column: 2;
+  grid-row: 2;
+  background: radial-gradient(circle at center, var(--felt), var(--felt-dark));
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 10px;
+  text-align: center;
+  gap: 4px;
+}
+
+.lc-seat-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.lc-seat-tag {
+  font-size: 11px;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: var(--bg-elev);
+  color: var(--accent);
+  border: 1px solid var(--border);
+  white-space: nowrap;
+}
+
+.lc-seat-summary {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text);
+  word-break: break-word;
+  min-height: 32px;
+}
+
+/* Contracts & Controls */
+.lc-contracts-area {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.lc-contract-row {
+  display: grid;
+  grid-template-columns: 95px repeat(4, minmax(0, 1fr));
+  gap: 6px;
+  align-items: center;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px;
+}
+
+.lc-contract-row label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--accent);
+}
+
+.lc-sim-params {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.lc-sim-options {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+  flex-wrap: wrap;
+}
+
+.lc-run-bar {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.lc-run-bar .btn-primary {
+  flex: 1;
+}
+
+.lc-progress-wrap {
+  margin-bottom: 10px;
+}
+
+.lc-progress-track {
+  height: 8px;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  overflow: hidden;
+  margin-bottom: 4px;
+}
+
+.lc-progress-fill {
+  height: 100%;
+  background: linear-gradient(90deg, var(--accent-strong), var(--accent));
+  transition: width 0.1s linear;
+}
+
+.lc-progress-meta {
+  font-size: 12px;
+}
+
+.lc-stats-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+/* Results Workspace */
+.lc-results-panel {
+  min-height: 280px;
+}
+
+.lc-subtabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 8px;
+  margin-bottom: 12px;
+}
+
+.lc-subtab {
+  border: 1px solid var(--border);
+  background: var(--bg-input);
+  color: var(--muted);
+  padding: 6px 12px;
+  border-radius: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.lc-subtab.is-active {
+  background: var(--accent-strong);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+.lc-toolbar-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 12px;
+  padding: 8px 10px;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: 13px;
+}
+
+.lc-table-wrap {
+  overflow-x: auto;
+}
+
+.lc-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.lc-table th,
+.lc-table td {
+  border: 1px solid var(--border);
+  padding: 6px 10px;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.lc-table th {
+  background: var(--bg-elev);
+  color: var(--text);
+  font-weight: 600;
+  text-align: center;
+}
+
+.lc-table td:first-child,
+.lc-table th:first-child {
+  text-align: left;
+}
+
+.lc-table tr.is-highlight td {
+  background: rgba(34, 197, 94, 0.14);
+  font-weight: 600;
+}
+
+.lc-table td.is-cell-hi {
+  background: rgba(56, 189, 248, 0.22);
+  font-weight: 700;
+}
+
+.lc-table th.is-sortable {
+  cursor: pointer;
+  user-select: none;
+}
+
+.lc-table th.is-sortable:hover {
+  color: var(--accent);
+}
+
+.lc-pos { color: var(--good); font-weight: 600; }
+.lc-neg { color: var(--bad); font-weight: 600; }
+
+/* Modals */
+.app-modal.app-modal-xl {
+  max-width: 1020px;
+  width: 95vw;
+}
+
+.app-modal-xl .modal-card {
+  width: 100%;
+  max-height: 90vh;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.lc-modal-body {
+  overflow-y: auto;
+  overflow-x: auto;
+  max-height: 70vh;
+  padding-right: 4px;
+  min-width: 0;
+}
+
+.lc-pat-nav {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  margin-bottom: 10px;
+}
+
+.lc-pat-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.lc-pat-section {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px;
+  margin-bottom: 10px;
+  background: var(--bg-input);
+}
+
+.lc-pat-section legend {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--accent);
+  padding: 0 6px;
+}
+
+.lc-suit-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+
+.lc-suit-table th,
+.lc-suit-table td {
+  padding: 4px 6px;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+}
+
+.lc-suit-table input[type="text"] {
+  width: 100%;
+  min-width: 64px;
+}
+
+.lc-pairs-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+@media (max-width: 720px) {
+  .lc-pairs-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.lc-pair-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.lc-pair-row select,
+.lc-pair-row input {
+  flex: 1;
+  min-width: 0;
+}
+
+.lc-tp-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 10px;
+}
+
+.lc-tp-num-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.lc-tp-num-grid label {
+  display: flex;
+  flex-direction: column;
+  font-size: 11.5px;
+  gap: 2px;
+  min-width: 0;
+}
+
+.lc-tp-num-grid input {
+  width: 100%;
+  min-width: 0;
+  padding: 5px 6px;
+}
+
+@media (max-width: 540px) {
+  .lc-compass {
+    grid-template-columns: 1fr;
+    grid-template-rows: auto;
+  }
+  .lc-seat-card.pos-n,
+  .lc-seat-card.pos-w,
+  .lc-seat-card.pos-e,
+  .lc-seat-card.pos-s,
+  .lc-compass-center {
+    grid-column: 1;
+    grid-row: auto;
+  }
+  .lc-contract-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .lc-contract-row label {
+    grid-column: 1 / -1;
+  }
+}
+
+.lc-fixed-deck .cd-card.is-other-seat {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.lc-opt-badge {
+  display: inline-block;
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: rgba(34, 197, 94, 0.18);
+  border: 1px solid var(--good);
+  color: var(--good);
+  font-weight: 700;
+  font-size: 12.5px;
+}
+
+@media print {
+  .app-header,
+  .status-bar,
+  .lc-run-bar,
+  .lc-sim-options,
+  .lc-subtabs {
+    display: none !important;
+  }
+  body {
+    background: #fff !important;
+    color: #000 !important;
+  }
+  .card-panel {
+    border: 1px solid #999 !important;
+    background: #fff !important;
+  }
+}
