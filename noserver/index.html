@@ -8,31 +8,71 @@
 </head>
 <body>
   <header class="app-header">
-    <div class="brand">
+    <div class="brand" id="brandHome" title="Return to Solver table" role="button" tabindex="0">
       <span class="brand-suit">♠</span>
       <div>
-        <h1>Double Dummy Solver</h1>
+        <h1 data-i18n="appTitle">Double Dummy Solver</h1>
         <p class="brand-sub">100% Client-Side HTML/JS + WebAssembly DDS</p>
       </div>
     </div>
 
-    <nav class="main-nav" aria-label="Primary views">
-      <button class="nav-tab is-active" data-tab="solver">Solver</button>
-      <button class="nav-tab" data-tab="scoreboard">Scoreboard</button>
-      <button class="nav-tab" data-tab="filter">Filter &amp; Report</button>
-      <button class="nav-tab" data-tab="custom">Custom Deal</button>
-    </nav>
+    <nav class="main-menubar" aria-label="Main menu">
+      <input type="file" id="fileInput" accept=".pbn,.lin,.txt,.html,.htm" hidden />
 
-    <div class="top-actions">
-      <input type="file" id="fileInput" accept=".pbn,.lin,.txt" hidden />
-      <button class="btn btn-primary" id="btnOpenFile" title="Open PBN or BBO LIN file (or drag &amp; drop anywhere)">Open PBN / LIN</button>
-      <button class="btn" id="btnPasteOpen" title="Paste PBN text, LIN string, or BBO Handviewer URL">Paste</button>
-      <button class="btn" id="btnExportPbn" title="Export visible deals as PBN">Export PBN</button>
-      <button class="btn" id="btnExportLin" title="Export current board as BBO LIN">Export LIN</button>
-      <button class="btn" id="btnExportCsv" title="Export scoreboard as CSV">Export CSV</button>
-      <button class="btn" id="btnPrint" title="Print current view">Print</button>
-      <button class="btn" id="btnResetSamples" title="Reload built-in sample boards">Samples</button>
-    </div>
+      <div class="menu-dropdown" data-menu-wrap="file">
+        <button class="nav-tab" id="btnFileMenu" data-menu-trigger="file" aria-haspopup="true" aria-expanded="false">File ▾</button>
+        <div class="dropdown-panel dropdown-left" data-menu-panel="file" role="menu" hidden>
+          <button class="dropdown-item" id="btnOpenFile" data-i18n="btnOpenFile" role="menuitem">Open Bridge File...</button>
+          <button class="dropdown-item" id="btnPasteOpen" data-i18n="btnPaste" role="menuitem">Paste PBN / LIN / URL...</button>
+          <div class="dropdown-sep"></div>
+          <button class="dropdown-item" data-tab="solver" data-i18n="tabSolver" role="menuitem">Solver Table</button>
+          <button class="dropdown-item" data-tab="custom" data-i18n="tabCustom" role="menuitem">Input Custom Deal</button>
+          <div class="dropdown-sep"></div>
+          <button class="dropdown-item" id="btnExportPbn" data-i18n="btnExportPbn" role="menuitem">Save / Export PBN</button>
+          <button class="dropdown-item" id="btnExportLin" data-i18n="btnExportLin" role="menuitem">Export Current Deal (LIN)</button>
+          <button class="dropdown-item" id="btnExportCsv" data-i18n="btnExportCsv" role="menuitem">Export Scoreboard (CSV)</button>
+          <div class="dropdown-sep"></div>
+          <button class="dropdown-item" id="btnPrint" data-i18n="btnPrint" role="menuitem">Print</button>
+          <button class="dropdown-item" id="btnResetSamples" role="menuitem">Reload Sample Deals</button>
+        </div>
+      </div>
+
+      <button class="nav-tab" data-tab="scoreboard" data-i18n="tabScoreboard">Scoreboard</button>
+      <button class="nav-tab" data-tab="filter" data-i18n="tabFilter">Filter Deals</button>
+      <button class="nav-tab" id="btnMenuChangeContract" data-i18n="contract">Change Contract</button>
+      <button class="nav-tab" id="btnDownloadOpen" data-i18n="btnDownload">Download Results</button>
+
+      <div class="menu-dropdown" data-menu-wrap="settings">
+        <button class="nav-tab" id="btnSettingsMenu" data-menu-trigger="settings" aria-haspopup="true" aria-expanded="false"><span data-i18n="btnSettings">Settings</span> ▾</button>
+        <div class="dropdown-panel" data-menu-panel="settings" role="menu" hidden>
+          <button class="dropdown-item" id="btnSettingsOpen" role="menuitem">Options &amp; Print Settings...</button>
+          <button class="dropdown-item" id="btnSettingsLang" role="menuitem"><span data-i18n="language">Language</span>...</button>
+          <div class="dropdown-sep"></div>
+          <div class="dropdown-heading">Select Bottom Player</div>
+          <button class="dropdown-item" data-bottom-seat="0" role="menuitem">North</button>
+          <button class="dropdown-item" data-bottom-seat="1" role="menuitem">East</button>
+          <button class="dropdown-item" data-bottom-seat="2" role="menuitem">South</button>
+          <button class="dropdown-item" data-bottom-seat="3" role="menuitem">West</button>
+        </div>
+      </div>
+
+      <div class="menu-dropdown" id="helpMenuWrap" data-menu-wrap="help">
+        <button class="nav-tab" id="btnHelpMenu" data-menu-trigger="help" aria-haspopup="true" aria-expanded="false" title="Help, online documentation, and About DDS (?)"><span data-i18n="btnHelp">Help</span> ▾</button>
+        <div class="dropdown-panel" id="helpDropdown" data-menu-panel="help" role="menu" hidden>
+          <button class="dropdown-item" data-help-open-tab="guide" role="menuitem">Built-in Solver Guide</button>
+          <button class="dropdown-item" data-help-open-tab="docs" role="menuitem">Online Docs &amp; References</button>
+          <div class="dropdown-sep"></div>
+          <a class="dropdown-item" href="https://www.bridgecaptain.com/DDSHelp/index.html" target="_blank" rel="noopener noreferrer" role="menuitem">DDS Online User Guide ↗</a>
+          <a class="dropdown-item" href="https://www.bridgecaptain.com/dll-description.pdf" target="_blank" rel="noopener noreferrer" role="menuitem">DLL Documentation (PDF) ↗</a>
+          <a class="dropdown-item" href="https://www.bridgecaptain.com/Alg-dds_x.pdf" target="_blank" rel="noopener noreferrer" role="menuitem">DLL Algorithms (PDF) ↗</a>
+          <a class="dropdown-item" href="mailto:bob@uselessbay.us?subject=DoubleDummySolver%20Problem%20Report" role="menuitem">Report Problems (Email) ↗</a>
+          <a class="dropdown-item" href="https://www.bridgecaptain.com/Donation.html" target="_blank" rel="noopener noreferrer" role="menuitem">Donate to DDS ↗</a>
+          <div class="dropdown-sep"></div>
+          <button class="dropdown-item" data-help-open-tab="shortcuts" role="menuitem">Keyboard Shortcuts</button>
+          <button class="dropdown-item" data-help-open-tab="about" role="menuitem">About DD Solver</button>
+        </div>
+      </div>
+    </nav>
   </header>
 
   <div class="status-bar" id="statusBar" role="status" aria-live="polite">
@@ -101,6 +141,277 @@
       <div class="modal-actions">
         <button class="btn" id="mcCancel">Cancel</button>
         <button class="btn btn-primary" id="mcApply">Apply Contract</button>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog id="settingsModal" class="app-modal app-modal-lg">
+    <div class="modal-card">
+      <div class="panel-header">
+        <h3>DDS Settings &amp; Print Options</h3>
+        <button class="btn btn-sm" id="btnSettingsReset">Reset Defaults</button>
+      </div>
+
+      <div class="settings-grid">
+        <fieldset class="settings-group">
+          <legend>Display &amp; Gameplay Options</legend>
+          <label class="checkbox-inline"><input type="checkbox" id="optSuits4Color" /> 4-Color suit symbols (♠ ♥ ♦ ♣)</label>
+          <label class="checkbox-inline"><input type="checkbox" id="optShow4Hands" /> Show all 4 hands (Toggle w/ F6)</label>
+          <label class="checkbox-inline"><input type="checkbox" id="optShowComments" /> Show deal notes / comments (Toggle w/ F1)</label>
+          <label class="checkbox-inline"><input type="checkbox" id="optDisplayHcp" /> Display hand points (HCP / TP / KR / LTC / Zar)</label>
+          <label class="checkbox-inline"><input type="checkbox" id="optShowEvent" /> Display event name on board</label>
+          <label class="checkbox-inline"><input type="checkbox" id="optShowDd" /> Show DD card overlays</label>
+          <label class="checkbox-inline"><input type="checkbox" id="optRedNonDd" /> Red badge for every non-DD play</label>
+          <label class="checkbox-inline"><input type="checkbox" id="optSlideCards" /> Slide / animate cards onto table</label>
+          <label class="checkbox-inline"><input type="checkbox" id="optAutoPlay" /> Automatically make opponents' DD plays</label>
+          <label class="checkbox-inline"><input type="checkbox" id="optRemoveDupes" /> Remove duplicate deals on import</label>
+        </fieldset>
+
+        <div class="settings-right-col">
+          <fieldset class="settings-group">
+            <legend>Language, Color Scheme &amp; Card Style</legend>
+            <label class="field-col"><span data-i18n="language">Language</span>
+              <select id="optLanguage"></select>
+            </label>
+            <label class="field-col" style="margin-top:8px"><span data-i18n="colorScheme">Color Scheme</span>
+              <select id="optColorScheme">
+                <option value="slate">Dark Slate (Default)</option>
+                <option value="green">Classic Green</option>
+                <option value="teal">Deep Teal</option>
+                <option value="blue">Midnight Blue</option>
+                <option value="tan">Warm Tan</option>
+                <option value="lilac">Royal Lilac</option>
+                <option value="seablue">Sea Blue</option>
+              </select>
+            </label>
+            <label class="field-col" style="margin-top:8px">Card Style
+              <select id="optCardStyle">
+                <option value="compact">Compact Ranks (Default)</option>
+                <option value="classic">Classic Card Tiles</option>
+                <option value="symbols">Bold Suit + Rank</option>
+              </select>
+            </label>
+          </fieldset>
+
+          <fieldset class="settings-group">
+            <legend>Print Options</legend>
+            <label class="checkbox-inline"><input type="checkbox" id="optPrintDd" /> Double Dummy table &amp; Par</label>
+            <label class="checkbox-inline"><input type="checkbox" id="optPrintBidding" /> Bidding / Auction</label>
+            <label class="checkbox-inline"><input type="checkbox" id="optPrintPlay" /> Tricks played</label>
+            <label class="checkbox-inline"><input type="checkbox" id="optPrintBoardData" /> Contract &amp; board results</label>
+            <label class="checkbox-inline"><input type="checkbox" id="optPrintHcp" /> Hand points (HCP)</label>
+            <label class="checkbox-inline"><input type="checkbox" id="optPrintNames" /> Player names</label>
+            <label class="checkbox-inline"><input type="checkbox" id="optPrint4Color" /> 4-Color suit symbols in print</label>
+          </fieldset>
+        </div>
+      </div>
+
+      <div class="modal-actions">
+        <button class="btn" id="btnSettingsCancel">Cancel</button>
+        <button class="btn btn-primary" id="btnSettingsSave">Save Settings</button>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog id="helpModal" class="app-modal app-modal-lg">
+    <div class="modal-card">
+      <div class="panel-header">
+        <h3>Double Dummy Solver — Help &amp; About</h3>
+        <button class="btn btn-sm" id="btnHelpCloseTop">✕</button>
+      </div>
+
+      <div class="help-tabs" role="tablist">
+        <button class="help-tab is-active" data-help-tab="guide">Solver Guide</button>
+        <button class="help-tab" data-help-tab="docs">Online Docs</button>
+        <button class="help-tab" data-help-tab="tools">Scoreboard &amp; Filter</button>
+        <button class="help-tab" data-help-tab="metrics">Hand Metrics</button>
+        <button class="help-tab" data-help-tab="shortcuts">Shortcuts</button>
+        <button class="help-tab" data-help-tab="about">About DDS</button>
+      </div>
+
+      <div class="help-body">
+        <div class="help-pane is-active" data-help-pane="guide">
+          <h4>Getting Started</h4>
+          <ul>
+            <li><strong>Import Deals:</strong> Click <em>Open PBN / LIN</em>, drag &amp; drop a <code>.pbn</code> or <code>.lin</code> file anywhere on the page, or click <em>Paste</em> to import PBN text, BBO LIN strings, or BBO Handviewer URLs.</li>
+            <li><strong>Live Double-Dummy Overlays:</strong> Playable cards show the exact double-dummy trick count (or <code>+/-</code> relative to contract). <span class="dd-badge dd-best">Green</span> = optimal DD play, <span class="dd-badge dd-warn">Amber</span> = costs 1 trick, <span class="dd-badge dd-bad">Red</span> = costs 2+ tricks (or any non-DD play when enabled in Settings).</li>
+            <li><strong>Step-by-Step Play:</strong> Click any highlighted card to play it, or use <em>DD Play</em> / <em>DD Trick</em> to step optimal play and <em>Actual Play</em> / <em>Actual Trick</em> to replay the recorded line. Click <em>Save Play</em> to store your line on the board.</li>
+            <li><strong>5×4 Makeable Table &amp; Par:</strong> Click any cell in the Double Dummy Makeable Table to immediately test playing that strain and declarer.</li>
+            <li><strong>Declarer Practice Mode:</strong> Press <code>F6</code> (or toggle in Settings) to hide opponents' hands and enable <em>Auto-play opponents' DD plays</em>.</li>
+          </ul>
+        </div>
+
+        <div class="help-pane" data-help-pane="docs">
+          <h4>Online Documentation &amp; References</h4>
+          <p class="muted" style="margin-top:0">Official documentation links migrated from the DoubleDummySolver Help menu:</p>
+          <ul class="doc-link-list">
+            <li>
+              <a href="https://www.bridgecaptain.com/DDSHelp/index.html" target="_blank" rel="noopener noreferrer"><strong>DDS Online User Guide ↗</strong></a>
+              <div class="muted">Complete user manual for Double Dummy Solver (BridgeCaptain).</div>
+            </li>
+            <li>
+              <a href="https://www.bridgecaptain.com/dll-description.pdf" target="_blank" rel="noopener noreferrer"><strong>DDS DLL Documentation (PDF) ↗</strong></a>
+              <div class="muted">Technical API reference for Bo Haglund's Double Dummy Solver engine.</div>
+            </li>
+            <li>
+              <a href="https://www.bridgecaptain.com/Alg-dds_x.pdf" target="_blank" rel="noopener noreferrer"><strong>DDS Algorithms Paper (PDF) ↗</strong></a>
+              <div class="muted">Algorithmic overview of alpha-beta search, transposition tables, and quick tricks in DDS.</div>
+            </li>
+            <li>
+              <a href="https://github.com/dds-bridge/dds" target="_blank" rel="noopener noreferrer"><strong>Bo Haglund's DDS Source Repository (GitHub) ↗</strong></a>
+              <div class="muted">Open-source C++ Double Dummy Solver library compiled to WebAssembly for this app.</div>
+            </li>
+            <li>
+              <a href="https://www.doubledummy.net/" target="_blank" rel="noopener noreferrer"><strong>Double Dummy Corner (doubledummy.net) ↗</strong></a>
+              <div class="muted">Curated double-dummy bridge problems to import and solve.</div>
+            </li>
+            <li>
+              <a href="https://www.bridgecaptain.com/Donation.html" target="_blank" rel="noopener noreferrer"><strong>Donate / Support Double Dummy Solver ↗</strong></a>
+              <div class="muted">Support Bob Richardson's original DoubleDummySolver project.</div>
+            </li>
+            <li>
+              <a href="mailto:bob@uselessbay.us?subject=DoubleDummySolver%20Problem%20Report"><strong>Report Problems (bob@uselessbay.us) ↗</strong></a>
+              <div class="muted">Original DoubleDummySolver problem reporting contact.</div>
+            </li>
+          </ul>
+        </div>
+
+        <div class="help-pane" data-help-pane="tools">
+          <h4>Scoreboard, Filter &amp; Custom Deal</h4>
+          <ul>
+            <li><strong>Scoreboard:</strong> View all loaded boards, sort by Board, DD Diff, NS Score, or IMPs vs Par, bookmark boards with <code>★</code>, and run <em>Solve All DD Tables</em> in one click.</li>
+            <li><strong>Filter &amp; Report:</strong> Filter deals by player name, opening bid, auction sequence, strain, declarer, vulnerability, level, or seat hand-strength range (HCP, TP, KR, LTC, Zar). Group results to view summary statistics and export CSV reports.</li>
+            <li><strong>Custom Deal Editor:</strong> Deal cards visually from the 52-card deck, fill remaining hands with <em>Finish Dealing Randomly</em>, swap seats, enter an auction with alerts/explanations, and save directly into the Solver.</li>
+            <li><strong>Export &amp; Print:</strong> Export visible deals to PBN, LIN, or CSV, copy a BBO Handviewer URL, or print using your configured Print Options in Settings.</li>
+          </ul>
+        </div>
+
+        <div class="help-pane" data-help-pane="metrics">
+          <h4>Hand Evaluation Metrics</h4>
+          <ul>
+            <li><strong>HCP (High Card Points):</strong> Standard Milton Work count (A = 4, K = 3, Q = 2, J = 1).</li>
+            <li><strong>TP (Total Points):</strong> HCP plus standard length/shortness distribution points.</li>
+            <li><strong>KR (Kaplan-Rubens):</strong> Adjusted honor &amp; length evaluation rewarding Aces/Kings, 5+ card suits, and penalizing unsupported short honors.</li>
+            <li><strong>LTC (Losing Trick Count):</strong> Count of missing A/K/Q honors in the top 3 cards of each suit (0–12 scale; lower is stronger).</li>
+            <li><strong>Zar Points:</strong> <code>HCP + Controls (A=2, K=1) + (Longest + 2nd Longest) + (Longest − Shortest)</code>. Opening threshold is ~26 Zar points.</li>
+          </ul>
+        </div>
+
+        <div class="help-pane" data-help-pane="shortcuts">
+          <h4>Keyboard Shortcuts</h4>
+          <table class="data-table">
+            <thead><tr><th>Key</th><th>Action</th></tr></thead>
+            <tbody>
+              <tr><td><code>F1</code></td><td>Toggle Deal Notes / Comments panel</td></tr>
+              <tr><td><code>F6</code></td><td>Toggle Show All 4 Hands (declarer practice mode)</td></tr>
+              <tr><td><code>←</code> / <code>→</code></td><td>Previous / Next deal</td></tr>
+              <tr><td><code>Ctrl+Z</code> / <code>⌘+Z</code></td><td>Undo last played card</td></tr>
+              <tr><td><code>?</code></td><td>Open Help &amp; About dialog</td></tr>
+              <tr><td><code>Esc</code></td><td>Close active dialog</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="help-pane" data-help-pane="about">
+          <h4>About Double Dummy Solver (Standalone Web Edition)</h4>
+          <p>This standalone client-side web edition migrates the features of <strong>Double Dummy Solver (DDS)</strong> into pure HTML, CSS, JavaScript, and WebAssembly — running 100% locally in your browser with zero backend server.</p>
+          <ul>
+            <li><strong>Original DoubleDummySolver Application:</strong> Bob Richardson (<code>bob@uselessbay.us</code>)</li>
+            <li><strong>Double Dummy Solver C++ Library:</strong> Bo Haglund &amp; Soren Hein (compiled to WebAssembly)</li>
+            <li><strong>Storage:</strong> Deals and settings are stored locally in your browser via <code>localStorage</code>.</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="modal-actions">
+        <button class="btn btn-primary" id="btnHelpClose">Close</button>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog id="downloadModal" class="app-modal app-modal-lg">
+    <div class="modal-card">
+      <div class="panel-header">
+        <h3>Download Recent Deals</h3>
+        <button class="btn btn-sm" id="btnDownloadCloseTop">✕</button>
+      </div>
+
+      <div class="help-tabs" role="tablist">
+        <button class="help-tab is-active" data-dl-tab="bbo">BBO MyHands</button>
+        <button class="help-tab" data-dl-tab="pbnurl">PBN / LIN URL</button>
+        <button class="help-tab" data-dl-tab="acbl">ACBL Live</button>
+        <button class="help-tab" data-dl-tab="ddcorner">Double Dummy Corner</button>
+      </div>
+
+      <div class="help-body">
+        <div class="help-pane is-active" data-dl-pane="bbo">
+          <h4>Bridge Base Online (BBO MyHands)</h4>
+          <p class="muted" style="margin-top:0">BBO requires login in your browser. Open your MyHands history below, save the page (<code>Ctrl/⌘+S</code>) or copy a Handviewer link, and import it directly here.</p>
+          <div class="dl-form-grid">
+            <label class="field-col">BBO Username
+              <input type="text" id="dlBboUser" list="dlBboHistory" placeholder="Enter BBO username..." />
+              <datalist id="dlBboHistory"></datalist>
+            </label>
+            <label class="field-col">Period to Download
+              <select id="dlBboPeriod">
+                <option value="1">Last 24 hours</option>
+                <option value="3">Last 3 days</option>
+                <option value="7" selected>Last 7 days</option>
+                <option value="30">Last 30 days</option>
+              </select>
+            </label>
+          </div>
+          <div class="btn-group" style="margin-top:10px">
+            <button class="btn btn-primary" id="btnDlOpenBbo">Open BBO MyHands in Browser</button>
+            <button class="btn" id="btnDlImportBboFile">Import Saved BBO HTML / LIN File...</button>
+          </div>
+          <hr class="dl-divider" />
+          <label class="field-col">Or paste a BBO Handviewer URL / LIN string
+            <input type="text" id="dlBboLinUrl" placeholder="https://www.bridgebase.com/tools/handviewer.html?lin=..." />
+          </label>
+          <div class="btn-group" style="margin-top:8px">
+            <button class="btn btn-primary" id="btnDlImportBboUrl">Import BBO Handviewer URL</button>
+          </div>
+        </div>
+
+        <div class="help-pane" data-dl-pane="pbnurl">
+          <h4>Download PBN or LIN File from URL</h4>
+          <p class="muted" style="margin-top:0">Paste the direct URL of a <code>.pbn</code> or <code>.lin</code> file. If the remote host blocks browser CORS requests, you can open the link in a new tab and drag-and-drop the saved file onto DDS.</p>
+          <label class="field-col">URL Address of PBN / LIN File
+            <input type="text" id="dlPbnUrl" placeholder="https://example.com/session.pbn" />
+          </label>
+          <div class="btn-group" style="margin-top:10px">
+            <button class="btn btn-primary" id="btnDlFetchPbn">Get PBN / LIN File</button>
+            <button class="btn" id="btnDlOpenPbnTab">Open URL in New Tab</button>
+          </div>
+        </div>
+
+        <div class="help-pane" data-dl-pane="acbl">
+          <h4>ACBL Live Results</h4>
+          <p class="muted" style="margin-top:0">Import a single-game BBO Handviewer URL from ACBL Live directly, or fetch an ACBL Live PBN/LIN link.</p>
+          <label class="field-col">ACBL Live Single Game (BBO Handviewer URL) or Session URL
+            <input type="text" id="dlAcblUrl" placeholder="https://www.bridgebase.com/tools/handviewer.html?lin=... or https://live.acbl.org/..." />
+          </label>
+          <div class="btn-group" style="margin-top:10px">
+            <button class="btn btn-primary" id="btnDlAcblImport">Download / Import ACBL URL</button>
+            <a class="btn" href="https://live.acbl.org/" target="_blank" rel="noopener noreferrer">Open live.acbl.org ↗</a>
+          </div>
+        </div>
+
+        <div class="help-pane" data-dl-pane="ddcorner">
+          <h4>Problems from Double Dummy Corner</h4>
+          <p class="muted" style="margin-top:0">Browse classic double-dummy bridge problems on <strong>www.doubledummy.net</strong>, then enter or paste the deal in Custom Dealer to explore optimal play.</p>
+          <div class="btn-group" style="margin-top:10px">
+            <a class="btn btn-primary" href="https://www.doubledummy.net/" target="_blank" rel="noopener noreferrer">Open www.doubledummy.net ↗</a>
+            <button class="btn" id="btnDlOpenCustom">Open Custom Deal Editor</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="dl-status muted" id="dlModalStatus"></div>
+
+      <div class="modal-actions">
+        <button class="btn" id="btnDownloadClose">Close</button>
       </div>
     </div>
   </dialog>

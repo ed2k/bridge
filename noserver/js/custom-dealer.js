@@ -223,18 +223,19 @@ export class CustomDealerController {
 
     const deckHtml = SUIT_ORDER_DESC.map((suit) => {
       const isRed = suit === 1 || suit === 2;
+      const suitCls = ["suit-c", "suit-d", "suit-h", "suit-s"][suit] || "";
       const cards = [];
       for (let rank = 14; rank >= 2; rank -= 1) {
         const cid = makeCard(suit, rank);
         const owner = this.ownerOf(cid);
         const cls = owner >= 0 ? "cd-card is-used" : "cd-card";
         cards.push(
-          `<button class="${cls} ${isRed ? "suit-red" : "suit-black"}" data-card="${cid}" title="${owner >= 0 ? `Assigned to ${SEAT_NAMES[owner]} (click to remove)` : `Deal to ${SEAT_NAMES[st.activeSeat]}`}">
+          `<button class="${cls} ${isRed ? "suit-red" : "suit-black"} ${suitCls}" data-card="${cid}" title="${owner >= 0 ? `Assigned to ${SEAT_NAMES[owner]} (click to remove)` : `Deal to ${SEAT_NAMES[st.activeSeat]}`}">
             ${RANK_CHARS[rank - 2]}${owner >= 0 ? `<span class="cd-owner">${SEAT_LETTERS[owner]}</span>` : ""}
           </button>`,
         );
       }
-      return `<div class="cd-suit-row"><span class="cd-suit-sym ${isRed ? "suit-red" : "suit-black"}">${SUIT_SYMBOLS[suit]}</span><div class="cd-suit-cards">${cards.join("")}</div></div>`;
+      return `<div class="cd-suit-row"><span class="cd-suit-sym ${isRed ? "suit-red" : "suit-black"} ${suitCls}">${SUIT_SYMBOLS[suit]}</span><div class="cd-suit-cards">${cards.join("")}</div></div>`;
     }).join("");
 
     const handsHtml = [NORTH, EAST, SOUTH, WEST].map((seat) => {

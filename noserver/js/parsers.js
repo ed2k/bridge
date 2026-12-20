@@ -480,9 +480,31 @@ export function parseLin(text) {
   return deals;
 }
 
+export function parseBboMyHandsHtml(html) {
+  const s = String(html || "");
+  const linMatches = [];
+  const seen = new Set();
+  const re = /[?&]lin=([^"'&\s<>]+)/gi;
+  let m;
+  while ((m = re.exec(s)) !== null) {
+    let raw = m[1];
+    try { raw = decodeURIComponent(raw.replace(/\+/g, " ")); } catch { /* ignore */ }
+    if (!seen.has(raw) && /md\|/i.test(raw)) {
+      seen.add(raw);
+      linMatches.push(raw);
+    }
+  }
+  if (!linMatches.length) return [];
+  return parseLin(linMatches.join("\n"));
+}
+
 export function parseBridgeText(text) {
   const s = String(text || "").trim();
   if (!s) return [];
+  if (/<html|<table|<a\s+href/i.test(s) && /[?&]lin=/i.test(s)) {
+    const htmlDeals = parseBboMyHandsHtml(s);
+    if (htmlDeals.length) return htmlDeals;
+  }
   if (/\[Deal\s+"/i.test(s)) return parsePbn(s);
   if (/(?:^|\||[?&]lin=|md\|)/i.test(s)) return parseLin(s);
   return parsePbn(s);

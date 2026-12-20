@@ -38,8 +38,31 @@ import {
   buildFilterReport,
 } from "./filter-engine.js";
 import { CustomDealerController } from "./custom-dealer.js";
+import { LANGUAGES, getLangMeta, t as i18nT } from "./i18n.js";
 
 const STORAGE_KEY = "dds_noserver_state_v1";
+
+const DEFAULT_SETTINGS = {
+  language: "EN",
+  suits4Color: false,
+  showAll4Hands: true,
+  showComments: true,
+  displayHcp: true,
+  showEvent: true,
+  redNonDd: false,
+  slideCards: true,
+  autoPlayOpponents: false,
+  removeDuplicates: true,
+  colorScheme: "slate",
+  cardStyle: "compact",
+  printDd: true,
+  printBidding: true,
+  printPlay: true,
+  printBoardData: true,
+  printHcp: true,
+  printNames: true,
+  print4Color: false,
+};
 
 const dds = new DDSEngine();
 
@@ -52,6 +75,7 @@ const appState = {
   showDdOverlays: true,
   ddDisplayMode: "tricks", // tricks | diff
   pointMetric: "hcp", // hcp | kr | ltc | zar | tp
+  settings: { ...DEFAULT_SETTINGS },
   filterCriteria: defaultFilterCriteria(),
   reportGroupBy: "opening",
   scoreSortCol: "board",
@@ -95,6 +119,37 @@ function getCurrentDeal() {
   return list[0];
 }
 
+function tr(key) {
+  return i18nT(key, appState.settings.language || "EN");
+}
+
+function applySettingsToDom() {
+  const s = appState.settings;
+  const langMeta = getLangMeta(s.language || "EN");
+  document.documentElement.lang = langMeta.code.toLowerCase();
+  document.documentElement.dir = langMeta.rtl ? "rtl" : "ltr";
+  document.querySelectorAll("[data-i18n]").forEach((el) => {
+    const key = el.dataset.i18n;
+    if (key) el.textContent = tr(key);
+  });
+  document.body.dataset.theme = s.colorScheme || "slate";
+  document.body.classList.toggle("suits-4color", Boolean(s.suits4Color));
+  document.body.classList.toggle("slide-cards", Boolean(s.slideCards));
+  document.body.classList.remove("card-style-compact", "card-style-classic", "card-style-symbols");
+  document.body.classList.add(`card-style-${s.cardStyle || "compact"}`);
+  document.body.classList.toggle("print-4color", Boolean(s.print4Color));
+  document.body.classList.toggle("print-no-dd", !s.printDd);
+  document.body.classList.toggle("print-no-bidding", !s.printBidding);
+  document.body.classList.toggle("print-no-play", !s.printPlay);
+  document.body.classList.toggle("print-no-board", !s.printBoardData);
+  document.body.classList.toggle("print-no-hcp", !s.printHcp);
+  document.body.classList.toggle("print-no-names", !s.printNames);
+}
+
+function suitClass(suit) {
+  return ["suit-c", "suit-d", "suit-h", "suit-s"][suit] || "";
+}
+
 function persistState() {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify({
@@ -104,6 +159,7 @@ function persistState() {
       showDdOverlays: appState.showDdOverlays,
       ddDisplayMode: appState.ddDisplayMode,
       pointMetric: appState.pointMetric,
+      settings: appState.settings,
     }));
   } catch {
     // Ignore storage quota issues
@@ -115,6 +171,9 @@ function loadInitialDeals() {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
+      if (parsed.settings) {
+        appState.settings = { ...DEFAULT_SETTINGS, ...parsed.settings };
+      }
       if (Array.isArray(parsed.deals) && parsed.deals.length) {
         appState.deals = parsed.deals;
         appState.currentDealId = parsed.currentDealId || parsed.deals[0].id;
@@ -313,6 +372,20 @@ async function stepActualTrick() {
   await solveCurrentPosition();
 }
 
+async function maybeAutoPlayOpponents() {
+  if (!appState.settings.autoPlayOpponents) return;
+  const p = appState.play;
+  if (!p.contract || p.declarer == null) return;
+  while (
+    appState.settings.autoPlayOpponents
+    && appState.play.currentSeat != null
+    && (appState.play.currentSeat % 2 !== appState.play.declarer % 2)
+  ) {
+    await new Promise((r) => setTimeout(r, 180));
+    await stepDdPlay();
+  }
+}
+
 function setStatus(text, isError = false) {
   const el = document.getElementById("statusBar");
   if (!el) return;
@@ -366,8 +439,15 @@ function renderSolver() {
     const metricVal = fullMetrics[appState.pointMetric];
     const metricLabel = appState.pointMetric.toUpperCase();
 
-    const suitRows = SUIT_ORDER_DESC.map((suit) => {
+    const sCfg = appState.settings;
+    const isDefender = p.declarer != null && (seat % 2 !== p.declarer % 2);
+    const hideHand = !sCfg.showAll4Hands && isDefender;
+
+    const suitRows = hideHand
+      ? `<div class="hidden-hand-mask">Hand hidden (press <code>F6</code> to reveal)</div>`
+      : SUIT_ORDER_DESC.map((suit) => {
       const isRed = suit === 1 || suit === 2;
+      const sCls = suitClass(suit);
       const remCards = p.hands[seat].filter((c) => cardSuit(c) === suit).sort((a, b) => cardRank(b) - cardRank(a));
       const buttons = remCards.length
         ? remCards.map((c) => {
@@ -380,7 +460,7 @@ function renderSolver() {
                 ? declTricksSoFar + sideFuture
                 : declTricksSoFar + ((13 - p.trickHistory.length) - sideFuture);
               const gap = maxDdScore - sideFuture;
-              const tone = gap === 0 ? "dd-best" : gap === 1 ? "dd-warn" : "dd-bad";
+              const tone = gap === 0 ? "dd-best" : (sCfg.redNonDd || gap >= 2 ? "dd-bad" : "dd-warn");
               let label;
               if (appState.ddDisplayMode === "diff") {
                 const diff = totalDeclTricks - (p.contract.level + 6);
@@ -390,14 +470,17 @@ function renderSolver() {
               }
               badgeHtml = `<span class="dd-badge ${tone}">${label}</span>`;
             }
+            const rankText = sCfg.cardStyle === "symbols"
+              ? `${SUIT_SYMBOLS[suit]}${RANK_CHARS[c % 13]}`
+              : RANK_CHARS[c % 13];
             return `
-              <button class="play-card ${isRed ? "suit-red" : "suit-black"} ${isPlayable ? "is-playable" : ""}" data-play-card="${c}" ${isPlayable ? "" : "disabled"}>
-                <span class="rank-txt">${RANK_CHARS[c % 13]}</span>${badgeHtml}
+              <button class="play-card ${isRed ? "suit-red" : "suit-black"} ${sCls} ${isPlayable ? "is-playable" : ""}" data-play-card="${c}" ${isPlayable ? "" : "disabled"}>
+                <span class="rank-txt">${rankText}</span>${badgeHtml}
               </button>
             `;
           }).join("")
         : `<span class="muted">—</span>`;
-      return `<div class="seat-suit-row"><span class="suit-sym ${isRed ? "suit-red" : "suit-black"}">${SUIT_SYMBOLS[suit]}</span><div class="seat-cards">${buttons}</div></div>`;
+      return `<div class="seat-suit-row"><span class="suit-sym ${isRed ? "suit-red" : "suit-black"} ${sCls}">${SUIT_SYMBOLS[suit]}</span><div class="seat-cards">${buttons}</div></div>`;
     }).join("");
 
     const roleTag = isDecl ? `<span class="role-tag role-decl">Decl</span>`
@@ -412,7 +495,7 @@ function renderSolver() {
             <span class="seat-name">${escapeHtml(deal.names[seat])}</span>
             ${roleTag}
           </div>
-          <span class="seat-metric" title="HCP ${fullMetrics.hcp} · TP ${fullMetrics.tp} · KR ${fullMetrics.kr} · LTC ${fullMetrics.ltc} · Zar ${fullMetrics.zar}">${metricLabel} ${metricVal}</span>
+          ${sCfg.displayHcp && !hideHand ? `<span class="seat-metric" title="HCP ${fullMetrics.hcp} · TP ${fullMetrics.tp} · KR ${fullMetrics.kr} · LTC ${fullMetrics.ltc} · Zar ${fullMetrics.zar}">${metricLabel} ${metricVal}</span>` : ""}
         </div>
         <div class="seat-body">${suitRows}</div>
       </div>
@@ -428,8 +511,9 @@ function renderSolver() {
   const renderFeltCard = (seat, cls) => {
     const c = trickByPos[seat];
     if (c == null) return `<div class="felt-slot ${cls}"></div>`;
-    const isRed = cardSuit(c) === 1 || cardSuit(c) === 2;
-    return `<div class="felt-slot ${cls}"><div class="felt-card ${isRed ? "suit-red" : "suit-black"} ${p.trick.length === 0 ? "is-last" : ""}">${formatCardSymbol(c)}</div></div>`;
+    const suit = cardSuit(c);
+    const isRed = suit === 1 || suit === 2;
+    return `<div class="felt-slot ${cls}"><div class="felt-card ${isRed ? "suit-red" : "suit-black"} ${suitClass(suit)} ${p.trick.length === 0 ? "is-last" : ""}">${formatCardSymbol(c)}</div></div>`;
   };
 
   // Bidding table
@@ -482,20 +566,20 @@ function renderSolver() {
   container.innerHTML = `
     <div class="solver-toolbar">
       <div class="btn-group">
-        <button class="btn" id="btnPrevDeal" ${dealIdx <= 0 ? "disabled" : ""}>◀ Prior</button>
-        <span class="deal-counter">Deal <strong>${dealIdx + 1}/${list.length}</strong> (Board #${escapeHtml(deal.board)})</span>
-        <button class="btn" id="btnNextDeal" ${dealIdx >= list.length - 1 ? "disabled" : ""}>Next ▶</button>
+        <button class="btn" id="btnPrevDeal" ${dealIdx <= 0 ? "disabled" : ""}>◀ ${escapeHtml(tr("prior"))}</button>
+        <span class="deal-counter">${escapeHtml(tr("board"))} #${escapeHtml(deal.board)} (<strong>${dealIdx + 1}/${list.length}</strong>)</span>
+        <button class="btn" id="btnNextDeal" ${dealIdx >= list.length - 1 ? "disabled" : ""}>${escapeHtml(tr("next"))} ▶</button>
         <button class="btn" id="btnJumpDeal">Jump...</button>
       </div>
       <div class="btn-group">
-        <button class="btn btn-primary" id="btnDdPlay" ${p.currentSeat == null ? "disabled" : ""}>DD Play</button>
-        <button class="btn" id="btnDdTrick" ${p.currentSeat == null ? "disabled" : ""}>DD Trick</button>
-        <button class="btn" id="btnActPlay" ${recordedCount && playedCount < recordedCount && p.currentSeat != null ? "" : "disabled"}>Actual Play</button>
-        <button class="btn" id="btnActTrick" ${recordedCount && playedCount < recordedCount && p.currentSeat != null ? "" : "disabled"}>Actual Trick</button>
-        <button class="btn" id="btnUndo" ${playedCount ? "" : "disabled"}>Undo</button>
-        <button class="btn" id="btnResetHand" ${playedCount ? "" : "disabled"}>Reset</button>
-        <button class="btn" id="btnChangeContract">Contract</button>
-        <button class="btn" id="btnSavePlay" ${playedCount ? "" : "disabled"}>Save Play</button>
+        <button class="btn btn-primary" id="btnDdPlay" ${p.currentSeat == null ? "disabled" : ""}>${escapeHtml(tr("ddPlay"))}</button>
+        <button class="btn" id="btnDdTrick" ${p.currentSeat == null ? "disabled" : ""}>${escapeHtml(tr("ddTrick"))}</button>
+        <button class="btn" id="btnActPlay" ${recordedCount && playedCount < recordedCount && p.currentSeat != null ? "" : "disabled"}>${escapeHtml(tr("actualPlay"))}</button>
+        <button class="btn" id="btnActTrick" ${recordedCount && playedCount < recordedCount && p.currentSeat != null ? "" : "disabled"}>${escapeHtml(tr("actualTrick"))}</button>
+        <button class="btn" id="btnUndo" ${playedCount ? "" : "disabled"}>${escapeHtml(tr("undo"))}</button>
+        <button class="btn" id="btnResetHand" ${playedCount ? "" : "disabled"}>${escapeHtml(tr("reset"))}</button>
+        <button class="btn" id="btnChangeContract">${escapeHtml(tr("contract"))}</button>
+        <button class="btn" id="btnSavePlay" ${playedCount ? "" : "disabled"}>${escapeHtml(tr("save"))}</button>
       </div>
       <span class="badge" id="solverStatusBadge">${p.solvingPlays ? "Solving DD..." : (dds.status === "ready" ? "DDS WASM Ready" : `DDS: ${dds.status}`)}</span>
     </div>
@@ -507,7 +591,7 @@ function renderSolver() {
             <div class="board-badge">Board ${escapeHtml(deal.board)}</div>
             <div class="vul-badge vul-${deal.vulnerability.toLowerCase()}">Vul: ${deal.vulnerability}</div>
             <div class="muted">Dealer: ${SEAT_NAMES[deal.dealer]}</div>
-            <div class="muted">${escapeHtml(deal.event || "")}</div>
+            ${appState.settings.showEvent ? `<div class="muted">${escapeHtml(deal.event || "")}</div>` : ""}
           </div>
           ${renderHandSeat(posTop, "pos-top")}
           <div class="corner-tricks">
@@ -556,7 +640,7 @@ function renderSolver() {
       </div>
 
       <aside class="side-panels">
-        <div class="card-panel">
+        <div class="card-panel panel-contract">
           <div class="panel-header">
             <h3>Contract & Result</h3>
             <button class="btn btn-sm" id="btnToggleHiLite">${deal.highlighted ? "★ Highlighted" : "☆ Highlight"}</button>
@@ -569,12 +653,12 @@ function renderSolver() {
           </div>
         </div>
 
-        <div class="card-panel">
+        <div class="card-panel panel-dd">
           <div class="panel-header"><h3>Double Dummy Makeable Table</h3><span class="muted" style="font-size:11px">Click cell to play</span></div>
           ${ddTableHtml}
         </div>
 
-        <div class="card-panel">
+        <div class="card-panel panel-auction">
           <div class="panel-header"><h3>Auction</h3><span class="muted">Dealer: ${SEAT_LETTERS[deal.dealer]}</span></div>
           <div class="auc-grid">
             <div class="auc-hdr">N</div><div class="auc-hdr">E</div><div class="auc-hdr">S</div><div class="auc-hdr">W</div>
@@ -582,7 +666,7 @@ function renderSolver() {
           </div>
         </div>
 
-        <div class="card-panel">
+        <div class="card-panel panel-tricks">
           <div class="panel-header"><h3>Tricks Played (${p.trickHistory.length}/13)</h3></div>
           <div class="trk-scroll">
             <table class="trk-table">
@@ -592,10 +676,11 @@ function renderSolver() {
           </div>
         </div>
 
-        <div class="card-panel">
-          <div class="panel-header"><h3>Deal Notes</h3></div>
+        ${appState.settings.showComments ? `
+        <div class="card-panel panel-comments">
+          <div class="panel-header"><h3>Deal Notes</h3><span class="muted" style="font-size:11px">F1 to toggle</span></div>
           <textarea id="dealCommentsInput" rows="3" placeholder="Add notes for this board...">${escapeHtml(deal.comments || "")}</textarea>
-        </div>
+        </div>` : ""}
       </aside>
     </div>
   `;
@@ -651,6 +736,7 @@ function renderSolver() {
       if (playCardInState(Number(btn.dataset.playCard))) {
         renderSolver();
         await solveCurrentPosition();
+        await maybeAutoPlayOpponents();
       }
     });
   });
@@ -1049,21 +1135,66 @@ function renderAll() {
 }
 
 async function importBridgeText(text, sourceLabel = "import") {
-  const imported = parseBridgeText(text);
+  let imported = parseBridgeText(text);
   if (!imported.length) {
     setStatus(`No valid bridge deals found in ${sourceLabel}.`, true);
+    return;
+  }
+  let skipped = 0;
+  if (appState.settings.removeDuplicates) {
+    const seen = new Set(appState.deals.map((d) => `${d.board}|${d.hands.map((h) => h.join(",")).join("|")}`));
+    const unique = [];
+    for (const d of imported) {
+      const key = `${d.board}|${d.hands.map((h) => h.join(",")).join("|")}`;
+      if (seen.has(key)) { skipped += 1; continue; }
+      seen.add(key);
+      unique.push(d);
+    }
+    imported = unique;
+  }
+  if (!imported.length) {
+    setStatus(`All deals from ${sourceLabel} were duplicates (${skipped} skipped).`);
     return;
   }
   appState.deals = [...imported, ...appState.deals];
   appState.filteredIds = null;
   persistState();
-  setStatus(`Imported ${imported.length} deal(s) from ${sourceLabel}.`);
+  setStatus(`Imported ${imported.length} deal(s) from ${sourceLabel}${skipped ? ` (${skipped} duplicate(s) skipped)` : ""}.`);
   switchTab("solver");
   await selectDeal(imported[0].id);
 }
 
+function populateSettingsModal(modal) {
+  const s = appState.settings;
+  const langSel = modal.querySelector("#optLanguage");
+  if (langSel && !langSel.options.length) {
+    langSel.innerHTML = LANGUAGES.map((l) => `<option value="${l.code}">${escapeHtml(l.name)}</option>`).join("");
+  }
+  if (langSel) langSel.value = s.language || "EN";
+  modal.querySelector("#optSuits4Color").checked = Boolean(s.suits4Color);
+  modal.querySelector("#optShow4Hands").checked = Boolean(s.showAll4Hands);
+  modal.querySelector("#optShowComments").checked = Boolean(s.showComments);
+  modal.querySelector("#optDisplayHcp").checked = Boolean(s.displayHcp);
+  modal.querySelector("#optShowEvent").checked = Boolean(s.showEvent);
+  modal.querySelector("#optShowDd").checked = Boolean(appState.showDdOverlays);
+  modal.querySelector("#optRedNonDd").checked = Boolean(s.redNonDd);
+  modal.querySelector("#optSlideCards").checked = Boolean(s.slideCards);
+  modal.querySelector("#optAutoPlay").checked = Boolean(s.autoPlayOpponents);
+  modal.querySelector("#optRemoveDupes").checked = Boolean(s.removeDuplicates);
+  modal.querySelector("#optColorScheme").value = s.colorScheme || "slate";
+  modal.querySelector("#optCardStyle").value = s.cardStyle || "compact";
+  modal.querySelector("#optPrintDd").checked = Boolean(s.printDd);
+  modal.querySelector("#optPrintBidding").checked = Boolean(s.printBidding);
+  modal.querySelector("#optPrintPlay").checked = Boolean(s.printPlay);
+  modal.querySelector("#optPrintBoardData").checked = Boolean(s.printBoardData);
+  modal.querySelector("#optPrintHcp").checked = Boolean(s.printHcp);
+  modal.querySelector("#optPrintNames").checked = Boolean(s.printNames);
+  modal.querySelector("#optPrint4Color").checked = Boolean(s.print4Color);
+}
+
 async function bootstrap() {
   loadInitialDeals();
+  applySettingsToDom();
 
   customDealer = new CustomDealerController(document.getElementById("tab-custom"), {
     onSaveDeal: async (deal, { replaceExisting }) => {
@@ -1082,9 +1213,67 @@ async function bootstrap() {
     },
   });
 
-  // Top nav tabs
+  // Unified top-level dropdown menus (File, Settings, Help)
+  const closeAllMenus = () => {
+    document.querySelectorAll("[data-menu-panel]").forEach((p) => { p.hidden = true; });
+    document.querySelectorAll("[data-menu-trigger]").forEach((b) => b.setAttribute("aria-expanded", "false"));
+  };
+  document.querySelectorAll("[data-menu-trigger]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const name = btn.dataset.menuTrigger;
+      const panel = document.querySelector(`[data-menu-panel="${name}"]`);
+      const willOpen = panel ? panel.hidden : false;
+      closeAllMenus();
+      if (panel && willOpen) {
+        panel.hidden = false;
+        btn.setAttribute("aria-expanded", "true");
+      }
+    });
+  });
+  document.addEventListener("click", (e) => {
+    if (!e.target.closest("[data-menu-wrap]")) closeAllMenus();
+  });
+  document.querySelectorAll("[data-menu-panel] .dropdown-item").forEach((item) => {
+    item.addEventListener("click", () => closeAllMenus());
+  });
+
+  // Brand click returns to Solver table
+  const brandHome = document.getElementById("brandHome");
+  brandHome?.addEventListener("click", () => switchTab("solver"));
+  brandHome?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" || e.key === " ") { e.preventDefault(); switchTab("solver"); }
+  });
+
+  // Top nav tabs (clicking active Scoreboard/Filter toggles back to Solver, like original DDS)
   document.querySelectorAll("[data-tab]").forEach((btn) => {
-    btn.addEventListener("click", () => switchTab(btn.dataset.tab));
+    btn.addEventListener("click", () => {
+      const target = btn.dataset.tab;
+      if (btn.classList.contains("nav-tab") && appState.activeTab === target && target !== "solver") {
+        switchTab("solver");
+      } else {
+        switchTab(target);
+      }
+    });
+  });
+
+  // Top-level Change Contract menu item
+  document.getElementById("btnMenuChangeContract")?.addEventListener("click", () => {
+    const deal = getCurrentDeal();
+    if (deal) {
+      switchTab("solver");
+      openContractModal(deal);
+    }
+  });
+
+  // Settings menu quick Bottom Player selector
+  document.querySelectorAll("[data-bottom-seat]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      appState.bottomSeat = Number(btn.dataset.bottomSeat);
+      persistState();
+      switchTab("solver");
+      setStatus(`Bottom player set to ${SEAT_NAMES[appState.bottomSeat]}.`);
+    });
   });
 
   // File open
@@ -1155,6 +1344,224 @@ async function bootstrap() {
     switchTab("solver");
     await selectDeal(appState.deals[0].id);
     setStatus("Reset to built-in sample deals.");
+  });
+
+  // Settings modal
+  const settingsModal = document.getElementById("settingsModal");
+  const openSettings = ({ focusLanguage = false } = {}) => {
+    populateSettingsModal(settingsModal);
+    settingsModal.showModal();
+    if (focusLanguage) {
+      settingsModal.querySelector("#optLanguage")?.focus();
+    }
+  };
+  document.getElementById("btnSettingsOpen").addEventListener("click", () => openSettings());
+  document.getElementById("btnSettingsLang")?.addEventListener("click", () => openSettings({ focusLanguage: true }));
+  settingsModal.querySelector("#btnSettingsCancel").addEventListener("click", () => settingsModal.close());
+  settingsModal.querySelector("#btnSettingsReset").addEventListener("click", () => {
+    appState.settings = { ...DEFAULT_SETTINGS };
+    appState.showDdOverlays = true;
+    populateSettingsModal(settingsModal);
+  });
+  settingsModal.querySelector("#btnSettingsSave").addEventListener("click", async () => {
+    appState.settings = {
+      language: settingsModal.querySelector("#optLanguage").value || "EN",
+      suits4Color: settingsModal.querySelector("#optSuits4Color").checked,
+      showAll4Hands: settingsModal.querySelector("#optShow4Hands").checked,
+      showComments: settingsModal.querySelector("#optShowComments").checked,
+      displayHcp: settingsModal.querySelector("#optDisplayHcp").checked,
+      showEvent: settingsModal.querySelector("#optShowEvent").checked,
+      redNonDd: settingsModal.querySelector("#optRedNonDd").checked,
+      slideCards: settingsModal.querySelector("#optSlideCards").checked,
+      autoPlayOpponents: settingsModal.querySelector("#optAutoPlay").checked,
+      removeDuplicates: settingsModal.querySelector("#optRemoveDupes").checked,
+      colorScheme: settingsModal.querySelector("#optColorScheme").value,
+      cardStyle: settingsModal.querySelector("#optCardStyle").value,
+      printDd: settingsModal.querySelector("#optPrintDd").checked,
+      printBidding: settingsModal.querySelector("#optPrintBidding").checked,
+      printPlay: settingsModal.querySelector("#optPrintPlay").checked,
+      printBoardData: settingsModal.querySelector("#optPrintBoardData").checked,
+      printHcp: settingsModal.querySelector("#optPrintHcp").checked,
+      printNames: settingsModal.querySelector("#optPrintNames").checked,
+      print4Color: settingsModal.querySelector("#optPrint4Color").checked,
+    };
+    appState.showDdOverlays = settingsModal.querySelector("#optShowDd").checked;
+    settingsModal.close();
+    applySettingsToDom();
+    persistState();
+    renderAll();
+    if (appState.showDdOverlays) await solveCurrentPosition();
+    setStatus("Settings saved.");
+  });
+
+  // Help modal
+  const helpModal = document.getElementById("helpModal");
+  const helpDropdown = document.getElementById("helpDropdown");
+  const selectHelpTab = (target) => {
+    helpModal.querySelectorAll("[data-help-tab]").forEach((b) => b.classList.toggle("is-active", b.dataset.helpTab === target));
+    helpModal.querySelectorAll("[data-help-pane]").forEach((p) => p.classList.toggle("is-active", p.dataset.helpPane === target));
+  };
+  const openHelp = (tab = "guide") => {
+    closeAllMenus();
+    selectHelpTab(tab);
+    helpModal.showModal();
+  };
+  helpDropdown.querySelectorAll("[data-help-open-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => openHelp(btn.dataset.helpOpenTab));
+  });
+  helpModal.querySelector("#btnHelpClose").addEventListener("click", () => helpModal.close());
+  helpModal.querySelector("#btnHelpCloseTop").addEventListener("click", () => helpModal.close());
+  helpModal.querySelectorAll("[data-help-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => selectHelpTab(btn.dataset.helpTab));
+  });
+
+  // Download Results modal
+  const downloadModal = document.getElementById("downloadModal");
+  const BBO_USERS_KEY = "dds_noserver_bbo_users_v1";
+  const setDlStatus = (msg, isError = false) => {
+    const el = downloadModal.querySelector("#dlModalStatus");
+    if (!el) return;
+    el.textContent = msg;
+    el.classList.toggle("is-error", isError);
+  };
+  const loadBboHistory = () => {
+    try {
+      const arr = JSON.parse(localStorage.getItem(BBO_USERS_KEY) || "[]");
+      return Array.isArray(arr) ? arr : [];
+    } catch { return []; }
+  };
+  const saveBboUser = (user) => {
+    const u = user.trim();
+    if (!u) return;
+    const list = [u, ...loadBboHistory().filter((x) => x.toLowerCase() !== u.toLowerCase())].slice(0, 12);
+    try { localStorage.setItem(BBO_USERS_KEY, JSON.stringify(list)); } catch { /* ignore */ }
+    renderBboHistory();
+  };
+  const renderBboHistory = () => {
+    const dl = downloadModal.querySelector("#dlBboHistory");
+    if (!dl) return;
+    dl.innerHTML = loadBboHistory().map((u) => `<option value="${escapeAttr(u)}"></option>`).join("");
+  };
+  const fetchRemoteBridgeUrl = async (rawUrl) => {
+    const url = rawUrl.trim();
+    if (!url) { setDlStatus("Please enter a URL first.", true); return; }
+    // If it already embeds a BBO lin= payload, parse directly without network fetch!
+    if (/[?&]lin=/i.test(url)) {
+      downloadModal.close();
+      await importBridgeText(url, "BBO Handviewer URL");
+      return;
+    }
+    setDlStatus(`Fetching ${url}...`);
+    try {
+      const resp = await fetch(url);
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const text = await resp.text();
+      const parsed = parseBridgeText(text);
+      if (!parsed.length) {
+        setDlStatus("URL loaded, but no PBN/LIN deals were found in the response.", true);
+        return;
+      }
+      downloadModal.close();
+      await importBridgeText(text, url);
+    } catch (err) {
+      setDlStatus(`Direct browser fetch blocked or failed (${err?.message || err}). Click "Open URL in New Tab", save the file, and drag & drop it here.`, true);
+    }
+  };
+
+  document.getElementById("btnDownloadOpen").addEventListener("click", () => {
+    renderBboHistory();
+    const hist = loadBboHistory();
+    const inp = downloadModal.querySelector("#dlBboUser");
+    if (inp && !inp.value && hist.length) inp.value = hist[0];
+    setDlStatus("");
+    downloadModal.showModal();
+  });
+  downloadModal.querySelector("#btnDownloadClose").addEventListener("click", () => downloadModal.close());
+  downloadModal.querySelector("#btnDownloadCloseTop").addEventListener("click", () => downloadModal.close());
+  downloadModal.querySelectorAll("[data-dl-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const target = btn.dataset.dlTab;
+      downloadModal.querySelectorAll("[data-dl-tab]").forEach((b) => b.classList.toggle("is-active", b.dataset.dlTab === target));
+      downloadModal.querySelectorAll("[data-dl-pane]").forEach((p) => p.classList.toggle("is-active", p.dataset.dlPane === target));
+      setDlStatus("");
+    });
+  });
+
+  downloadModal.querySelector("#btnDlOpenBbo").addEventListener("click", () => {
+    const user = downloadModal.querySelector("#dlBboUser").value.trim();
+    if (!user) { setDlStatus("BBO Username cannot be blank.", true); return; }
+    saveBboUser(user);
+    const days = Number(downloadModal.querySelector("#dlBboPeriod").value) || 7;
+    const endSec = Math.floor(Date.now() / 1000);
+    const startSec = endSec - days * 86400;
+    const url = `https://www.bridgebase.com/myhands/hands.php?username=${encodeURIComponent(user)}&start_time=${startSec}&end_time=${endSec}`;
+    window.open(url, "_blank", "noopener,noreferrer");
+    setDlStatus(`Opened BBO MyHands for "${user}" (last ${days} day(s)). Save the page as HTML or copy a Handviewer link to import.`);
+  });
+  downloadModal.querySelector("#btnDlImportBboFile").addEventListener("click", () => {
+    downloadModal.close();
+    fileInput.click();
+  });
+  downloadModal.querySelector("#btnDlImportBboUrl").addEventListener("click", async () => {
+    const val = downloadModal.querySelector("#dlBboLinUrl").value.trim();
+    if (!val) { setDlStatus("Paste a BBO Handviewer URL or LIN string first.", true); return; }
+    downloadModal.close();
+    await importBridgeText(val, "BBO Handviewer URL");
+  });
+  downloadModal.querySelector("#btnDlFetchPbn").addEventListener("click", () => {
+    fetchRemoteBridgeUrl(downloadModal.querySelector("#dlPbnUrl").value);
+  });
+  downloadModal.querySelector("#btnDlOpenPbnTab").addEventListener("click", () => {
+    const url = downloadModal.querySelector("#dlPbnUrl").value.trim();
+    if (!url) { setDlStatus("Please enter a URL first.", true); return; }
+    window.open(url, "_blank", "noopener,noreferrer");
+  });
+  downloadModal.querySelector("#btnDlAcblImport").addEventListener("click", () => {
+    fetchRemoteBridgeUrl(downloadModal.querySelector("#dlAcblUrl").value);
+  });
+  downloadModal.querySelector("#btnDlOpenCustom").addEventListener("click", () => {
+    downloadModal.close();
+    switchTab("custom");
+  });
+
+  // Global keyboard shortcuts (F1 comments, F6 4-hands, Arrows, Ctrl/Cmd+Z undo, ? help)
+  document.addEventListener("keydown", async (e) => {
+    const tag = document.activeElement?.tagName;
+    const inField = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+    if (e.key === "F1") {
+      e.preventDefault();
+      appState.settings.showComments = !appState.settings.showComments;
+      persistState();
+      renderSolver();
+      setStatus(`Deal notes ${appState.settings.showComments ? "shown" : "hidden"} (F1).`);
+      return;
+    }
+    if (e.key === "F6") {
+      e.preventDefault();
+      appState.settings.showAll4Hands = !appState.settings.showAll4Hands;
+      persistState();
+      renderSolver();
+      setStatus(`All 4 hands ${appState.settings.showAll4Hands ? "shown" : "hidden (declarer practice)"} (F6).`);
+      return;
+    }
+    if (inField) return;
+    if (e.key === "?") {
+      e.preventDefault();
+      openHelp();
+    } else if (e.key === "ArrowLeft" && appState.activeTab === "solver") {
+      const list = getVisibleDeals();
+      const idx = list.findIndex((d) => d.id === appState.currentDealId);
+      if (idx > 0) selectDeal(list[idx - 1].id);
+    } else if (e.key === "ArrowRight" && appState.activeTab === "solver") {
+      const list = getVisibleDeals();
+      const idx = list.findIndex((d) => d.id === appState.currentDealId);
+      if (idx >= 0 && idx < list.length - 1) selectDeal(list[idx + 1].id);
+    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z" && appState.activeTab === "solver") {
+      e.preventDefault();
+      undoLastCard();
+      renderSolver();
+      await solveCurrentPosition();
+    }
   });
 
   // Init DDS WASM and load initial deal
