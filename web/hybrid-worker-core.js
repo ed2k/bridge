@@ -150,6 +150,11 @@
         i += 1;
         continue;
       }
+      if (ch === "+" ) {
+        tokens.push({ type: "PLUS", value: "+" });
+        i += 1;
+        continue;
+      }
       if (ch === "|" || ch === "&") {
         if (text[i + 1] === ch) i += 2; else i += 1;
         tokens.push({ type: ch === "|" ? "OR" : "AND", value: ch });
@@ -246,12 +251,45 @@
       if (tok.type === "(") {
         next();
         const inner = parseOr();
-        if (peek()?.type === ")") next();
+        if (peek()?.type === ")") {
+          next();
+        } else {
+          // Consume any remaining unsupported tokens up to matching ')' so outer AND/OR clauses stay intact.
+          let depth = 1;
+          while (peek() && depth > 0) {
+            const t = next();
+            if (t?.type === "(") depth += 1;
+            else if (t?.type === ")") depth -= 1;
+          }
+        }
         return inner;
       }
       if (tok.type === "IDENT") {
         next();
         const name = tok.value.toLowerCase();
+        if (peek()?.type === "PLUS" && Object.prototype.hasOwnProperty.call(REQUIRES_SUIT_MAP, name)) {
+          next();
+          const tok2 = peek();
+          if (tok2?.type === "IDENT" && Object.prototype.hasOwnProperty.call(REQUIRES_SUIT_MAP, tok2.value.toLowerCase())) {
+            next();
+            const name2 = tok2.value.toLowerCase();
+            if (peek()?.type === "OP") {
+              const op = next().value;
+              const rhs = next();
+              if (rhs?.type === "NUM" && Number.isFinite(rhs.value)) {
+                return {
+                  kind: "cmp",
+                  field: "suit_sum",
+                  suit: REQUIRES_SUIT_MAP[name],
+                  suit2: REQUIRES_SUIT_MAP[name2],
+                  op,
+                  value: rhs.value,
+                };
+              }
+            }
+          }
+          return { kind: "unknown", name };
+        }
         if (peek()?.type === "(") {
           // Consume function call args like doublethenovercall('C') or lightmajoropening('H')
           let depth = 0;
@@ -266,6 +304,9 @@
             ? REQUIRES_SUIT_MAP[firstStr]
             : null;
           if (sIdx != null) {
+            if (name === "stopper") {
+              return { kind: "stopper", suit: sIdx };
+            }
             if (name === "lightmajoropening" || name === "fourthseatopening") {
               return {
                 kind: "and",
@@ -314,12 +355,34 @@
             if (name === "longest" || name === "longest_suit_len") {
               return { kind: "cmp", field: "longest", op, value: rhs.value };
             }
+            if (name === "havekeycards" || name === "keycards") {
+              return { kind: "cmp", field: "keycards", suit: null, op, value: rhs.value };
+            }
+            const rkcbMatch = /^rkcb_([cdhs])(?:_kc)?$/.exec(name);
+            if (rkcbMatch && Object.prototype.hasOwnProperty.call(REQUIRES_SUIT_MAP, rkcbMatch[1])) {
+              return { kind: "cmp", field: "keycards", suit: REQUIRES_SUIT_MAP[rkcbMatch[1]], op, value: rhs.value };
+            }
+          }
+          if (rhs?.type === "IDENT") {
+            const rv = rhs.value.toLowerCase();
+            const qMatch = /^([cdhs])_has_queen$/.exec(name);
+            if (qMatch && (rv === "true" || rv === "false")) {
+              return {
+                kind: "has_queen",
+                suit: REQUIRES_SUIT_MAP[qMatch[1]],
+                want: (op === "==" || op === "=") ? rv === "true" : rv !== "true",
+              };
+            }
           }
           return { kind: "unknown", name };
         }
-        if (name === "balanced" || name === "semibalanced") {
-          return { kind: "flag", flag: name };
+        if (name === "balanced" || name === "semibalanced" || name === "balish") {
+          return { kind: "flag", flag: name === "balish" ? "semibalanced" : name };
         }
+        if (name === "clublongest") return { kind: "longest_suit", suit: 0 };
+        if (name === "diamondlongest") return { kind: "longest_suit", suit: 1 };
+        if (name === "heartlongest") return { kind: "longest_suit", suit: 2 };
+        if (name === "spadelongest") return { kind: "longest_suit", suit: 3 };
         if (name === "opening1h") return { kind: "cmp", field: "suit", suit: 2, op: ">=", value: 5 };
         if (name === "opening1s") return { kind: "cmp", field: "suit", suit: 3, op: ">=", value: 5 };
         if (name === "shapeopenings") return { kind: "cmp", field: "tp", op: ">=", value: 12 };
@@ -344,7 +407,7 @@
 
   function hasKnownPredicate(node) {
     if (!node) return false;
-    if (node.kind === "cmp" || node.kind === "flag") return true;
+    if (node.kind === "cmp" || node.kind === "flag" || node.kind === "stopper" || node.kind === "longest_suit" || node.kind === "has_queen") return true;
     if (node.kind === "not") return hasKnownPredicate(node.expr);
     if (node.kind === "and" || node.kind === "or") {
       return hasKnownPredicate(node.left) || hasKnownPredicate(node.right);
@@ -357,7 +420,7 @@
   // and suppress auctionLogLikelihood's bridge priors.
   function hasEffectiveConstraint(node) {
     if (!node || node.kind === "unknown") return false;
-    if (node.kind === "cmp" || node.kind === "flag") return true;
+    if (node.kind === "cmp" || node.kind === "flag" || node.kind === "stopper" || node.kind === "longest_suit" || node.kind === "has_queen") return true;
     if (node.kind === "not") return hasEffectiveConstraint(node.expr);
     if (node.kind === "and") {
       return hasEffectiveConstraint(node.left) || hasEffectiveConstraint(node.right);
@@ -387,34 +450,66 @@
     }
     return metrics.hcp + lenPts;
   }
-  function penaltyForRequiresAst(node, metrics, balanced, semiBalanced) {
+  function hasHandSuitStopper(cards, suit) {
+    if (!cards || !cards.length) return false;
+    const ranks = cards.filter((c) => cardSuit(c) === suit).map((c) => cardRank(c));
+    return ranks.includes(14)
+      || (ranks.includes(13) && ranks.length >= 2)
+      || (ranks.includes(12) && ranks.length >= 3)
+      || (ranks.includes(11) && ranks.length >= 4);
+  }
+
+  function countHandKeycards(cards, trumpSuit) {
+    if (!cards || !cards.length) return 0;
+    let kc = 0;
+    for (const c of cards) {
+      const r = cardRank(c);
+      if (r === 14 || (trumpSuit != null && trumpSuit >= 0 && trumpSuit < 4 && r === 13 && cardSuit(c) === trumpSuit)) {
+        kc += 1;
+      }
+    }
+    return kc;
+  }
+
+  function penaltyForRequiresAst(node, metrics, balanced, semiBalanced, handCards, rkcbTrump) {
     if (!node || node.kind === "unknown") return 0;
     if (node.kind === "or") {
       const leftKnown = hasKnownPredicate(node.left);
       const rightKnown = hasKnownPredicate(node.right);
       if (leftKnown && rightKnown) {
         return Math.min(
-          penaltyForRequiresAst(node.left, metrics, balanced, semiBalanced),
-          penaltyForRequiresAst(node.right, metrics, balanced, semiBalanced),
+          penaltyForRequiresAst(node.left, metrics, balanced, semiBalanced, handCards, rkcbTrump),
+          penaltyForRequiresAst(node.right, metrics, balanced, semiBalanced, handCards, rkcbTrump),
         );
       }
       if (leftKnown) {
-        return Math.min(penaltyForRequiresAst(node.left, metrics, balanced, semiBalanced), 1.8);
+        return Math.min(penaltyForRequiresAst(node.left, metrics, balanced, semiBalanced, handCards, rkcbTrump), 1.8);
       }
       if (rightKnown) {
-        return Math.min(penaltyForRequiresAst(node.right, metrics, balanced, semiBalanced), 1.8);
+        return Math.min(penaltyForRequiresAst(node.right, metrics, balanced, semiBalanced, handCards, rkcbTrump), 1.8);
       }
       return 0;
     }
     if (node.kind === "and") {
       return (
-        penaltyForRequiresAst(node.left, metrics, balanced, semiBalanced)
-        + penaltyForRequiresAst(node.right, metrics, balanced, semiBalanced)
+        penaltyForRequiresAst(node.left, metrics, balanced, semiBalanced, handCards, rkcbTrump)
+        + penaltyForRequiresAst(node.right, metrics, balanced, semiBalanced, handCards, rkcbTrump)
       );
     }
     if (node.kind === "not") {
-      const inner = penaltyForRequiresAst(node.expr, metrics, balanced, semiBalanced);
+      const inner = penaltyForRequiresAst(node.expr, metrics, balanced, semiBalanced, handCards, rkcbTrump);
       return inner === 0 && hasKnownPredicate(node.expr) ? 1.8 : 0;
+    }
+    if (node.kind === "stopper") {
+      return hasHandSuitStopper(handCards, node.suit) ? 0 : 1.7;
+    }
+    if (node.kind === "longest_suit") {
+      const len = metrics.shape[node.suit];
+      return len >= metrics.longest ? 0 : (metrics.longest - len) * 1.3;
+    }
+    if (node.kind === "has_queen") {
+      const hasQ = (handCards || []).some((c) => cardSuit(c) === node.suit && cardRank(c) === 12);
+      return hasQ === node.want ? 0 : 2.2;
     }
     if (node.kind === "flag") {
       if (node.flag === "balanced") return balanced ? 0 : semiBalanced ? 1.0 : 2.4;
@@ -441,6 +536,14 @@
         scale = 0.7;
       } else if (node.field === "longest") {
         actual = metrics.longest;
+        scale = 1.6;
+      } else if (node.field === "keycards") {
+        const trumpForKc = node.suit != null ? node.suit : rkcbTrump;
+        if (trumpForKc == null || trumpForKc < 0 || trumpForKc >= 4 || !handCards?.length) return 0;
+        actual = countHandKeycards(handCards, trumpForKc);
+        scale = 3.2;
+      } else if (node.field === "suit_sum") {
+        actual = metrics.shape[node.suit] + metrics.shape[node.suit2];
         scale = 1.6;
       } else {
         actual = metrics.shape[node.suit];
@@ -477,7 +580,7 @@
     return null;
   }
 
-  function scoreParsedMeaning(call, metrics, balanced, semiBalanced) {
+  function scoreParsedMeaning(call, metrics, balanced, semiBalanced, handCards, rkcbTrump) {
     let delta = 0;
     let handled = false;
     const extracted = extractStructuredRequires(call);
@@ -486,7 +589,7 @@
       if (ast && hasKnownPredicate(ast)) {
         const complete = hasEffectiveConstraint(ast);
         const isArt = Boolean(call?.alert || call?.parsedMeaning?.isArtificial);
-        const pen = penaltyForRequiresAst(ast, metrics, balanced, semiBalanced);
+        const pen = penaltyForRequiresAst(ast, metrics, balanced, semiBalanced, handCards, rkcbTrump);
         const weight = (complete || isArt) ? 1.0 : 0.6;
         delta -= Math.min(7.0, pen * weight);
         handled = complete || isArt;
@@ -535,10 +638,12 @@
     let passes = 0;
     const metrics = world.map((hand) => handMetrics(hand));
     const bidsBySeat = [[], [], [], []];
+    const actedBySeat = [false, false, false, false];
     const partnerSuitBySide = [null, null];
     const sideDoubled = [false, false];
     const sideNaturalSuits = [[], []];
     const sideTransferSuit = [null, null];
+    const sideTwoSuiterSuits = [null, null];
     const sideRkcbTrump = [null, null];
     const hasSuitStopper = (cards, suit) => {
       const ranks = (cards || []).filter((c) => cardSuit(c) === suit).map((c) => cardRank(c));
@@ -558,8 +663,13 @@
       const balanced = minSuit >= 2 && maxSuit <= 5;
       const semiBalanced = minSuit >= 2 && maxSuit <= 6;
 
+      const inferredRkcbTrump = sideRkcbTrump[side] != null
+        ? sideRkcbTrump[side]
+        : (context.contract?.denomination != null && context.contract.denomination < 4
+          ? context.contract.denomination
+          : (partnerSuitBySide[side] ?? (sideNaturalSuits[side].length ? sideNaturalSuits[side][sideNaturalSuits[side].length - 1] : null)));
       const meaningScore = ((context.phase === "play" || context.useDisclosedMeanings) && (call.requires || call.parsedMeaning))
-        ? scoreParsedMeaning(call, metrics[seat], balanced, semiBalanced)
+        ? scoreParsedMeaning(call, metrics[seat], balanced, semiBalanced, world[seat], inferredRkcbTrump)
         : null;
       if (meaningScore) {
         logL += meaningScore.delta;
@@ -594,11 +704,46 @@
           if (Math.max(shape[2], shape[3]) >= 5 && shape[denom] < 6) logL -= 1.6;
         };
 
+        const isDirectMichaelsCue = Boolean(
+          isOvercall
+          && highest
+          && highest.level === 1
+          && highest.denomination < 4
+          && level === 2
+          && denom === highest.denomination,
+        );
+        const isDirectUnusual2Nt = Boolean(
+          isOvercall
+          && highest
+          && highest.level === 1
+          && highest.denomination < 4
+          && level === 2
+          && denom === 4,
+        );
+        if (isDirectMichaelsCue) {
+          if (highest.denomination <= 1) sideTwoSuiterSuits[side] = [2, 3];
+          else if (highest.denomination === 2) sideTwoSuiterSuits[side] = [3, -1];
+          else sideTwoSuiterSuits[side] = [2, -1];
+        } else if (isDirectUnusual2Nt) {
+          if (highest.denomination >= 2) sideTwoSuiterSuits[side] = [0, 1];
+          else if (highest.denomination === 0) sideTwoSuiterSuits[side] = [1, 2];
+          else sideTwoSuiterSuits[side] = [0, 2];
+        }
+
+        if (level === 4 && denom === 4 && highest && highest.seat % 2 === side) {
+          if (highest.denomination < 4) sideRkcbTrump[side] = highest.denomination;
+          else if (partnerSuitBySide[side] != null) sideRkcbTrump[side] = partnerSuitBySide[side];
+          else if (sideNaturalSuits[side].length) sideRkcbTrump[side] = sideNaturalSuits[side][sideNaturalSuits[side].length - 1];
+        }
+
         if (meaningScore?.handled) {
           // Disclosed opponent constraints (requires / Decision-1) already scored this call accurately;
           // avoid double-penalizing artificial bids (e.g., splinters, transfers, relays) as natural suits,
           // while still applying standard better-minor tiebreakers for natural 1C/1D openings.
           applyBetterMinorOpeningInference();
+          if (sideRkcbTrump[side] != null && level === 5 && denom < 4 && highest && highest.seat % 2 === side && highest.level === 4 && highest.denomination === 4) {
+            sideRkcbTrump[side] = null;
+          }
           if (!meaningScore.isArtificial && denom < 4 && !(isOpening && level === 2 && denom === 0)) {
             if (partnerSuitBySide[side] == null) partnerSuitBySide[side] = denom;
             if (!sideNaturalSuits[side].includes(denom)) sideNaturalSuits[side].push(denom);
@@ -720,7 +865,9 @@
             if (!sideNaturalSuits[side].includes(u1)) sideNaturalSuits[side].push(u1);
             if (!sideNaturalSuits[side].includes(u2)) sideNaturalSuits[side].push(u2);
           } else if (denom === 4 && level === 1) {
-            logL -= Math.pow(hcp - 16.5, 2) / 4.0;
+            const isBalancing1Nt = passes === 2;
+            const centerHcp = isBalancing1Nt ? 12.5 : 16.5;
+            logL -= Math.pow(hcp - centerHcp, 2) / (isBalancing1Nt ? 4.5 : 4.0);
             if (!semiBalanced) logL -= 1.6;
             if (highest && highest.denomination < 4) {
               const oppRanks = (world[seat] || [])
@@ -732,6 +879,22 @@
                 || (oppRanks.includes(11) && oppRanks.length >= 4);
               if (!hasStop) logL -= 1.4;
             }
+          } else if (isDirectUnusual2Nt && sideTwoSuiterSuits[side]) {
+            // Unusual 2NT overcall: 5-5+ in the two lowest unbid suits
+            for (const s of sideTwoSuiterSuits[side]) {
+              if (s >= 0 && shape[s] < 5) logL -= (5 - shape[s]) * 1.6;
+            }
+            if (hcp < 6) logL -= (6 - hcp) * 0.35;
+          } else if (isDirectMichaelsCue && sideTwoSuiterSuits[side]) {
+            // Michaels 2-level cuebid of opener's suit: 5-5+ two-suiter
+            const [s0, s1] = sideTwoSuiterSuits[side];
+            if (s0 >= 0 && shape[s0] < 5) logL -= (5 - shape[s0]) * 1.6;
+            if (s1 >= 0) {
+              if (shape[s1] < 5) logL -= (5 - shape[s1]) * 1.6;
+            } else if (Math.max(shape[0], shape[1]) < 5) {
+              logL -= (5 - Math.max(shape[0], shape[1])) * 1.6;
+            }
+            if (hcp < 6) logL -= (6 - hcp) * 0.35;
           } else if (denom === 4 && level >= 2) {
             // Natural 2NT/3NT overcall (e.g. 3NT over Weak Two or preempt)
             if (level === 2) {
@@ -820,7 +983,12 @@
             highest && highest.seat % 2 === side && highest.denomination === 4 && (highest.level === 1 || highest.level === 2),
           );
           const isStayman = partnerOpenedNt && denom === 0 && level === highest.level + 1;
-          const isTransfer = partnerOpenedNt && ((highest.level === 1 && level === 2) || (highest.level === 2 && level === 3)) && (denom === 1 || denom === 2);
+          const isTexasTransfer = partnerOpenedNt && level === 4 && (denom === 1 || denom === 2);
+          const isTransfer = (
+            partnerOpenedNt
+            && ((highest.level === 1 && level === 2) || (highest.level === 2 && level === 3))
+            && (denom === 1 || denom === 2)
+          ) || isTexasTransfer;
           const isStaymanReply = (
             prevBids.length === 1 &&
             prevBids[0].denomination === 4 &&
@@ -833,6 +1001,26 @@
             denom >= 1 &&
             denom <= 3
           );
+          const isTexasCompletion = Boolean(
+            prevBids.length === 1 &&
+            prevBids[0].denomination === 4 &&
+            (prevBids[0].level === 1 || prevBids[0].level === 2) &&
+            sideTransferSuit[side] != null &&
+            denom === sideTransferSuit[side] &&
+            level === 4 &&
+            highest &&
+            highest.seat % 2 === side &&
+            highest.level === 4 &&
+            highest.denomination === denom - 1,
+          );
+          const isTransferSuperAccept = Boolean(
+            prevBids.length === 1 &&
+            prevBids[0].denomination === 4 &&
+            prevBids[0].level === 1 &&
+            sideTransferSuit[side] != null &&
+            denom === sideTransferSuit[side] &&
+            level === 3,
+          );
           const isTransferCompletion = Boolean(
             prevBids.length === 1 &&
             prevBids[0].denomination === 4 &&
@@ -840,7 +1028,7 @@
             sideTransferSuit[side] != null &&
             denom === sideTransferSuit[side] &&
             level === prevBids[0].level + 1,
-          );
+          ) || isTexasCompletion;
           const isArtificialAsk = (
             (level === 4 && denom === 0 && highest && highest.seat % 2 === side && highest.denomination === 4) ||
             (level === 4 && denom === 4 && highest && highest.seat % 2 === side)
@@ -882,14 +1070,21 @@
               logL -= 2.5;
             }
           } else if (isTransfer) {
-            const targetSuit = denom + 1; // 2D -> H(2), 2H -> S(3)
-            if (shape[targetSuit] < 5) logL -= (5 - shape[targetSuit]) * 1.6;
+            const targetSuit = denom + 1; // 2D/4D -> H(2), 2H/4H -> S(3)
+            const minTransferLen = isTexasTransfer ? 6 : 5;
+            if (shape[targetSuit] < minTransferLen) logL -= (minTransferLen - shape[targetSuit]) * 1.6;
+            if (isTexasTransfer && hcp < 7) logL -= (7 - hcp) * 0.35;
             sideTransferSuit[side] = targetSuit;
             if (partnerSuitBySide[side] == null) partnerSuitBySide[side] = targetSuit;
             if (!sideNaturalSuits[side].includes(targetSuit)) sideNaturalSuits[side].push(targetSuit);
+          } else if (isTransferSuperAccept) {
+            // Super-accept of Jacoby Transfer (e.g. 1NT - 2D - 3H): promises 4+ cards in transferred major.
+            if (shape[denom] < 4) logL -= (4 - shape[denom]) * 2.2;
+            else logL += 0.35;
+            sideTransferSuit[side] = null;
           } else if (isTransferCompletion) {
-            // Forced transfer completion by NT opener (does not promise length; non-superaccept leans <= 3)
-            if (shape[denom] >= 4) logL -= 0.7;
+            // Forced transfer completion by NT opener (does not promise length; non-superaccept Jacoby leans <= 3)
+            if (!isTexasCompletion && shape[denom] >= 4) logL -= 0.7;
           } else if (isRkcbReply) {
             // RKCB 1430 / 0314 response to 4NT: count Aces + King of agreed trump suit.
             const rkcbTrump = sideRkcbTrump[side];
@@ -942,6 +1137,25 @@
               const minHcp = level >= 6 ? 13 : level >= 4 ? 8 : level === 3 ? 9 : 6;
               if (hcp < minHcp) logL -= (minHcp - hcp) * 0.4;
             }
+          } else if (prevBids.length === 0 && sideTwoSuiterSuits[side] && denom < 4 && (sideTwoSuiterSuits[side].includes(denom) || (sideTwoSuiterSuits[side][1] === -1 && denom <= 1))) {
+            // Advancing partner's Michaels cuebid or Unusual 2NT: distinguish forced minimum preference from invitational/game jumps
+            const [s0, s1] = sideTwoSuiterSuits[side];
+            const minPrefLevel = (highest && denom > highest.denomination) ? highest.level : ((highest?.level ?? 2) + 1);
+            const isMinimumPreference = level === minPrefLevel;
+            if (isMinimumPreference) {
+              if (hcp > 10) logL -= (hcp - 10) * 0.45;
+              if (shape[denom] < 2) logL -= (2 - shape[denom]) * 1.1;
+              if (s0 >= 0 && s1 >= 0 && (denom === s0 || denom === s1)) {
+                const otherSuit = denom === s0 ? s1 : s0;
+                if (shape[denom] < shape[otherSuit]) logL -= (shape[otherSuit] - shape[denom]) * 1.4;
+                if (denom === s1 && shape[s1] === shape[s0]) logL -= 0.8;
+              }
+            } else {
+              // Invitational (3M) or game (4M/5m) raise of partner's two-suiter
+              if (shape[denom] < 3) logL -= (3 - shape[denom]) * 1.5;
+              const minJumpHcp = level >= 4 ? 10 : 8;
+              if (hcp < minJumpHcp) logL -= (minJumpHcp - hcp) * 0.45;
+            }
           } else if (denom < 4) {
             // New suit response / rebid
             const minLen = level === 1 ? 4 : (level === 2 && denom === 2 ? 5 : 4);
@@ -987,6 +1201,7 @@
         }
 
         bidsBySeat[seat].push(call);
+        actedBySeat[seat] = true;
         const isOvercallCuebid = isOvercall && highest && denom < 4 && denom === highest.denomination && level === highest.level + 1;
         if ((isOpening || isOvercall || isAdvancingDouble || isRebidOwn) && denom < 4 && !(isOpening && level === 2 && denom === 0) && !isOvercallCuebid) {
           if (partnerSuitBySide[side] == null) partnerSuitBySide[side] = denom;
@@ -1000,12 +1215,17 @@
           if (!highest) {
             // Passed as opener: rarely 13+ HCP
             if (hcp >= 13) logL -= (hcp - 11.5) * 0.7;
-          } else if (bidsBySeat[seat].length === 0) {
-            // Never entered auction
+          } else if (!actedBySeat[seat]) {
+            // Never entered auction (no bid, double, or redouble yet)
             if (highest.seat % 2 !== side) {
-              const trapPass = highest.level === 1 && highest.denomination < 4 && shape[highest.denomination] >= 4;
-              const passHcpCap = trapPass ? 16 : 13;
-              if (hcp >= passHcpCap) logL -= (hcp - (passHcpCap - 1)) * 0.45;
+              if (highest.level <= 2) {
+                const trapPass = highest.level === 1 && highest.denomination < 4 && shape[highest.denomination] >= 4;
+                const flatNoCallPass = highest.level === 1 && highest.denomination < 4 && balanced && shape[highest.denomination] >= 3 && maxSuit <= 4;
+                const passHcpCap = highest.level === 1
+                  ? (trapPass ? 16 : flatNoCallPass ? 15 : 13)
+                  : (trapPass ? 17 : 15);
+                if (hcp >= passHcpCap) logL -= (hcp - (passHcpCap - 1)) * 0.45;
+              }
               const partnerSeat = (seat + 2) % 4;
               const pFirst = bidsBySeat[partnerSeat]?.[0];
               if (
@@ -1017,7 +1237,7 @@
                 if (sup >= 4) logL -= (sup - 3) * 1.45;
                 else if (sup === 3 && (minSuit <= 1 || hcp >= 9)) logL -= 0.75;
               }
-            } else {
+            } else if (highest.level <= 2 || (highest.level === 3 && highest.denomination < 4)) {
               const cap = 7 + highest.level * 2;
               if (hcp > cap) logL -= (hcp - cap) * 0.35;
             }
@@ -1025,12 +1245,15 @@
         }
       } else if (call.type === "double") {
         if (!meaningScore?.handled) {
-          const isOneLevelTko = highest && highest.denomination < 4 && highest.level === 1 && bidsBySeat[seat].length === 0;
+          const isOneLevelTko = highest && highest.denomination < 4 && highest.level === 1 && !actedBySeat[seat];
           const isHighSuitPenalty = highest && highest.denomination < 4 && highest.level >= 4;
           if (isOneLevelTko) {
             if (hcp < 12) logL -= (12 - hcp) * 0.8;
             if (shape[highest.denomination] >= 4) logL -= 1.4;
             else if (shape[highest.denomination] === 3) logL -= 0.4;
+            if (highest.denomination <= 1 && hcp <= 15 && Math.max(shape[2], shape[3]) >= 5) {
+              logL -= 0.65;
+            }
           } else if (isHighSuitPenalty) {
             // Penalty double of a 4+ level suit contract shows either a trump stack (4+ trumps, even with modest HCP)
             // or strong high-card defensive tricks (11+ HCP). Do not hallucinate 11+ HCP when doubler holds 4+ trumps.
@@ -1049,10 +1272,12 @@
             }
           }
         }
+        actedBySeat[seat] = true;
         if (highest && highest.seat % 2 !== side) sideDoubled[side] = true;
         passes = 0;
       } else if (call.type === "redouble") {
         if (!meaningScore?.handled && hcp < 10) logL -= (10 - hcp) * 0.5;
+        actedBySeat[seat] = true;
         passes = 0;
       }
       if ((!highest && passes >= 4) || (highest && passes >= 3)) break;
@@ -1126,13 +1351,15 @@
             (call) => call.type === "bid" && call.seat % 2 === declSide && call.denomination === suit && call.level <= 3,
           );
           // Singleton or top-of-doubleton lead for a ruff (especially in declarer's bid side suit);
-          // rarely lead low from a doubleton containing an honor (Qx/Kx/Jx).
+          // defenders lead top of a doubleton, rarely low from a doubleton (and especially not under Kx/Qx/Jx).
           if (suitRanks.length === 1) {
             logL += declBidLedSuit ? 1.65 : 1.05;
           } else if (suitRanks.length === 2 && suitRanks.every((r) => r <= rank)) {
             logL += 0.4;
           } else if (suitRanks.length === 2 && suitRanks.some((r) => r >= 11 && r > rank)) {
             logL -= 1.3;
+          } else if (suitRanks.length === 2 && suitRanks.some((r) => r > rank)) {
+            logL -= 1.15;
           }
         }
       }
@@ -1296,6 +1523,17 @@
               logL -= 0.7;
             }
           }
+        } else if (leadSuit === trump && leadSeat % 2 !== declSide && ti <= 5 && remRanks.length >= 2) {
+          // Defensive trump honor lead (Tricks 2-6): leading trump Q strongly favors QJ over KQ or bare Qx;
+          // leading trump K favors KQ/AK over unsupported Kx.
+          if (leadRank === 12) {
+            if (remRanks.includes(13)) logL -= 1.6;
+            if (remRanks.includes(11)) logL += 0.95;
+            else logL -= 0.65;
+          } else if (leadRank === 13) {
+            if (remRanks.includes(12) || remRanks.includes(14)) logL += 0.8;
+            else logL -= 1.0;
+          }
         } else if (leadSuit !== trump && leadSeat % 2 !== declSide && ti <= 5) {
           // Suit-contract defensive fresh side-suit switch:
           // Early low-card switch (especially into dummy's visible honor strength) strongly suggests
@@ -1316,6 +1554,8 @@
               logL += dummyHasStrongHonor ? 2.1 : 1.3;
             } else if (remRanks.length === 2 && remRanks.every((r) => r <= leadRank)) {
               logL += dummyHasStrongHonor ? 0.65 : 0.35;
+            } else if (remRanks.length === 2 && remRanks.some((r) => r > leadRank)) {
+              logL -= remRanks.some((r) => r >= 11 && r > leadRank) ? 1.25 : 0.95;
             } else if (dummyHasStrongHonor && remRanks.length >= 3) {
               if (remRanks.includes(13)) logL -= 1.4;
               else logL -= 0.45;
@@ -1585,15 +1825,59 @@
               + (context.phase === "play" ? playLogLikelihood(fullWorld, context) : 0);
             return { world, logL };
           });
-          scored.sort((left, right) => right.logL - left.logL);
-          const maxLogL = scored[0].logL;
+          let maxLogL = -Infinity;
+          for (const item of scored) {
+            if (item.logL > maxLogL) maxLogL = item.logL;
+          }
           const capLimit = deck.length <= 10 ? 128 : Math.max(72, target * 3);
           const cap = Math.min(scored.length, capLimit);
-          return scored.slice(0, cap).map((item) => ({
-            world: item.world,
-            exact: true,
-            weight: Math.exp(clamp((item.logL - maxLogL) * 0.85, -10, 0)),
-          }));
+          if (scored.length <= cap) {
+            return scored.map((item) => ({
+              world: item.world,
+              exact: true,
+              weight: Math.exp(clamp((item.logL - maxLogL) * 0.85, -10, 0)),
+            }));
+          }
+          // Unbiased posterior subsampling: shuffle to eliminate lexicographical deck-order bias among
+          // tied/near-tied worlds, then run systematic weighted resampling with multiplicity aggregation.
+          const rng = typeof random === "function"
+            ? random
+            : mulberry32(((context.seed ?? 1337) ^ (deck.length * 2654435761)) >>> 0);
+          for (let i = scored.length - 1; i > 0; i -= 1) {
+            const j = Math.floor(rng() * (i + 1));
+            const tmp = scored[i];
+            scored[i] = scored[j];
+            scored[j] = tmp;
+          }
+          const weights = new Float64Array(scored.length);
+          let totalW = 0;
+          for (let i = 0; i < scored.length; i += 1) {
+            const w = Math.exp(clamp((scored[i].logL - maxLogL) * 0.85, -10, 0));
+            weights[i] = w;
+            totalW += w;
+          }
+          const step = totalW / cap;
+          const start = rng() * step;
+          const hitCounts = new Map();
+          let cursor = 0;
+          let cum = weights[0];
+          for (let k = 0; k < cap; k += 1) {
+            const threshold = start + k * step;
+            while (cum < threshold && cursor < scored.length - 1) {
+              cursor += 1;
+              cum += weights[cursor];
+            }
+            hitCounts.set(cursor, (hitCounts.get(cursor) || 0) + 1);
+          }
+          const out = [];
+          for (const [idx, hits] of hitCounts.entries()) {
+            out.push({
+              world: scored[idx].world,
+              exact: true,
+              weight: hits,
+            });
+          }
+          return out;
         }
         return enumerated.map((world) => ({ world, exact: true, weight: 1 }));
       }
@@ -1890,10 +2174,14 @@
   function estimatePartnerHcpFromCalls(calls, seat) {
     const partnerSeat = (seat + 2) % 4;
     const mySide = seat % 2;
+    const firstBidIdx = calls.findIndex((c) => c.type === "bid");
+    const partnerPassedOriginally = calls.some(
+      (c, idx) => c.seat === partnerSeat && c.type === "pass" && (firstBidIdx < 0 || idx < firstBidIdx),
+    );
     const pBids = calls.filter((c) => c.seat === partnerSeat && c.type === "bid");
     if (!pBids.length) {
       const pDbl = calls.some((c) => c.seat === partnerSeat && c.type === "double");
-      return pDbl ? 13 : 7;
+      return pDbl ? (partnerPassedOriginally ? 10 : 13) : (partnerPassedOriginally ? 6.5 : 7);
     }
     const first = pBids[0];
     const last = pBids[pBids.length - 1];
@@ -1903,11 +2191,17 @@
     const isCuebidOfOpp = first.denomination < 4 && prevOppBids.some((b) => b.denomination === first.denomination);
     const isDirectJumpRaise = prevMyBids.length > 0 && first.denomination === prevMyBids[0].denomination && first.level === prevMyBids[0].level + 2;
     const isDirectSingleRaise = prevMyBids.length > 0 && first.denomination === prevMyBids[0].denomination && first.level === prevMyBids[0].level + 1;
+    const myFirstWasTwoSuiter = prevMyBids.length > 0 && prevOppBids.length > 0 && (
+      (prevMyBids[0].level === 2 && prevMyBids[0].denomination === prevOppBids[0].denomination)
+      || (prevMyBids[0].level === 2 && prevMyBids[0].denomination === 4 && prevOppBids[0].level === 1)
+    );
+    const isForcedTwoSuiterPref = myFirstWasTwoSuiter && first.denomination < 4 && first.level <= (prevMyBids[0].denomination === 4 || prevMyBids[0].denomination === 3 ? 3 : 2);
 
     let est = 12;
     if (first.level === 2 && first.denomination === 0 && firstIdx === 0) est = 22;
     else if (first.level === 2 && first.denomination === 4) est = 20;
     else if (first.level === 1 && first.denomination === 4) est = 16;
+    else if (isForcedTwoSuiterPref) est = 6.5;
     else if (isCuebidOfOpp) est = 11.5;
     else if (isDirectJumpRaise) est = prevOppBids.length ? 8.5 : 11;
     else if (isDirectSingleRaise) est = 8;
@@ -1917,7 +2211,10 @@
     else if (first.level >= 3) est = prevMyBids.length ? 10 : 8.5;
 
     if (pBids.length >= 2) {
-      est = Math.max(est, 12 + Math.min(4, last.level));
+      est = Math.max(est, isForcedTwoSuiterPref ? 9.5 : (12 + Math.min(4, last.level)));
+    }
+    if (partnerPassedOriginally) {
+      est = Math.min(est, 10.5);
     }
     return est;
   }
@@ -1994,7 +2291,7 @@
       if (trumpLen >= 3 && hcp >= 6) {
         const gameLevel = isMajor ? 4 : 5;
         let targetLevel = highest.level;
-        if (fitPoints >= 33 && highest.level < 6) targetLevel = 6;
+        if (fitPoints >= 33 && combinedHcp >= 31 && hcp >= 15 && highest.level < 6) targetLevel = 6;
         else if (fitPoints >= (isMajor ? 25 : 28) && highest.level < gameLevel) targetLevel = gameLevel;
         else if (fitPoints >= 22 && highest.level < 3) targetLevel = 3;
         else if (fitPoints >= 19 && highest.level < 2) targetLevel = 2;
@@ -3503,6 +3800,62 @@
     const leadImpSpread = isOpeningLead && Number.isFinite(bestPlayImp) && Number.isFinite(secondPlayImp)
       ? Math.max(0, bestPlayImp - secondPlayImp)
       : 0;
+
+    // 4D-2. Mid-Game Defensive Surrounding / Interior-Honor Lead Tiebreaker
+    // When a defender leads through a weak dummy (dummy on leader's left with no honor >= T in that suit)
+    // and holds a broken tenace (e.g., QTx, KTx, KJx, AJx) where leading the interior honor (T/J) and
+    // leading a low spot are DDS-tied, double-dummy partner artificially ducks 3rd-hand-high after a low
+    // lead whereas in single-dummy play partner must sacrifice an honor. Prefer the interior honor lead.
+    if (
+      !actorDeclarerSide
+      && !isOpeningLead
+      && activeTrick.length === 0
+      && context.dummy != null
+      && (context.seat + 1) % 4 === context.dummy
+      && Array.isArray(context.visibleHands?.[context.dummy])
+      && Array.isArray(context.visibleHands?.[context.seat])
+      && validScored.length >= 2
+    ) {
+      const dummyHandMid = context.visibleHands[context.dummy];
+      const actorHandMid = context.visibleHands[context.seat];
+      const bySuitMid = [[], [], [], []];
+      for (const item of validScored) {
+        bySuitMid[cardSuit(item.card)].push(item);
+      }
+      for (let s = 0; s < 4; s += 1) {
+        const suitItems = bySuitMid[s];
+        if (suitItems.length < 2) continue;
+        const dummyRanks = dummyHandMid.filter((c) => cardSuit(c) === s).map((c) => cardRank(c));
+        if (!dummyRanks.length || Math.max(...dummyRanks) >= 10) continue;
+        const myRanks = actorHandMid.filter((c) => cardSuit(c) === s).map((c) => cardRank(c));
+        const hasQ = myRanks.includes(12);
+        const hasK = myRanks.includes(13);
+        const hasA = myRanks.includes(14);
+        const interiorTarget = (myRanks.includes(11) && (hasK || hasA) && !hasQ)
+          ? 11
+          : (myRanks.includes(10) && (hasQ || hasK) && !myRanks.includes(11))
+            ? 10
+            : null;
+        if (interiorTarget == null) continue;
+        const honorItem = suitItems.find((it) => cardRank(it.card) === interiorTarget);
+        const lowItems = suitItems.filter((it) => cardRank(it.card) <= 9);
+        if (!honorItem || !lowItems.length) continue;
+        const bestLow = lowItems.reduce((a, b) => ((b.actorScore ?? -Infinity) > (a.actorScore ?? -Infinity) ? b : a), lowItems[0]);
+        const honorImp = expectedImpByCard.get(honorItem.card);
+        const lowImp = expectedImpByCard.get(bestLow.card);
+        const impClose = (honorImp == null || lowImp == null) || (lowImp - honorImp) <= 0.35;
+        const scoreClose = ((bestLow.actorScore ?? 0) - (honorItem.actorScore ?? 0)) <= 35;
+        const tricksClose = ((bestLow.actorTricks ?? 0) - (honorItem.actorTricks ?? 0)) <= 0.08;
+        const goalClose = (bestLow.twoPlyGoal == null || honorItem.twoPlyGoal == null)
+          || (bestLow.twoPlyGoal - honorItem.twoPlyGoal) <= 0.05;
+        if (impClose && scoreClose && tricksClose && goalClose) {
+          conserveBonus.set(honorItem.card, (conserveBonus.get(honorItem.card) ?? 0) + 0.032);
+          for (const li of lowItems) {
+            conserveBonus.set(li.card, (conserveBonus.get(li.card) ?? 0) - 0.025);
+          }
+        }
+      }
+    }
 
     const openingLeadBonus = new Map();
     const addLeadBonus = (card, delta) => {

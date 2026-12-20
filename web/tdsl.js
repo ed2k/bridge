@@ -1050,6 +1050,7 @@ function inferBrillMeansAndAlert(nodeName, topRule, pathTokens, systemName = "br
   } else if (!node.includes("bal_vs_1nt") && (node.includes("1nt") || (nonPassHistory.length === 1 && nonPassHistory[0] === "1NT"))) {
     const isStaymanRule = id.includes("stay");
     const isTransferRule = id.includes("jacoby") || id.includes("xfer") || id.includes("trans");
+    const isTexasRule = id.includes("_tex_");
     if (call === "2C" && isStaymanRule) {
       return { means: "Stayman (4+ major ask)", alert: true };
     }
@@ -1062,12 +1063,27 @@ function inferBrillMeansAndAlert(nodeName, topRule, pathTokens, systemName = "br
     if (call === "2S" && isTransferRule) {
       return { means: "Minor-suit transfer (6+ Clubs or Diamonds)", alert: true };
     }
+    if (call === "4D" && isTexasRule) {
+      return { means: "Texas Transfer to Hearts (6+ Hearts)", alert: true };
+    }
+    if (call === "4H" && isTexasRule && !id.includes("tex_4h")) {
+      return { means: "Texas Transfer to Spades (6+ Spades)", alert: true };
+    }
   }
-  if (id.includes("mich") || node.includes("mich")) {
+  if (id.includes("_mich") && !node.includes("mich")) {
     return { means: "Michaels Cuebid (5-5 two-suiter)", alert: true };
   }
   if (id.includes("unusual") || id.includes("unt")) {
     return { means: "Unusual 2NT (5-5 two lowest unbid suits)", alert: true };
+  }
+  if ((id === "c1_u2n_3h_s" || id === "d1_u2n_3h_s") && call === "3H") {
+    return { means: "Unusual vs Unusual cuebid (5+ Spades, invitational+)", alert: true };
+  }
+  if (id === "c1_u2n_3d_c" && call === "3D") {
+    return { means: "Unusual vs Unusual cuebid (4+ Clubs, limit+ raise)", alert: true };
+  }
+  if (id === "d1_u2n_3c_d" && call === "3C") {
+    return { means: "Unusual vs Unusual cuebid (4+ Diamonds, limit+ raise)", alert: true };
   }
   if (id.includes("splinter")) {
     return { means: "Splinter (shortness + 4+ trump support)", alert: true };
@@ -1084,7 +1100,19 @@ function inferBrillMeansAndAlert(nodeName, topRule, pathTokens, systemName = "br
   if (id.includes("rkcb") && id.includes("5nt_")) {
     return { means: "Specific King response to 5NT", alert: true };
   }
-  if (id.includes("rkcb") || (call === "4NT" && id.includes("bw"))) {
+  if (id.includes("rkcb") && id.includes("qask")) {
+    return { means: "RKCB Queen Ask", alert: true };
+  }
+  if (id.includes("rkcb") && id.includes("_qa_") && call !== "PASS") {
+    return { means: "RKCB Queen Ask response", alert: true };
+  }
+  if (id.includes("rkcb") && /^rkcb_[cdhs]_5[cdhs]_/.test(id)) {
+    if (call === "5C") return { means: "RKCB 1430 response (1 or 4 keycards)", alert: true };
+    if (call === "5D") return { means: "RKCB 1430 response (0 or 3 keycards)", alert: true };
+    if (call === "5H") return { means: "RKCB 1430 response (2 keycards without trump Queen)", alert: true };
+    if (call === "5S") return { means: "RKCB 1430 response (2 keycards with trump Queen)", alert: true };
+  }
+  if (call === "4NT" && (id.includes("rkcb") || id.includes("bw"))) {
     return { means: "RKCB 1430 keycard ask", alert: true };
   }
   if (id.includes("neg") && call === "X") {
