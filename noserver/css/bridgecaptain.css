@@ -262,32 +262,69 @@ body.bc-dark .bc-menubar {
 .bc-fan-row {
   display: flex;
   align-items: flex-end;
-  padding-left: 24px;
+  padding-left: 0;
   flex-wrap: nowrap;
 }
 
 .bc-card {
   position: relative;
-  width: 52px;
-  height: 78px;
-  margin-left: -28px;
+  width: 68px;
+  height: 95px;
+  margin-left: -38px;
   background: #ffffff;
   border: 1px solid #334155;
   border-radius: 6px;
-  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.22);
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  padding: 3px 4px;
-  text-align: left;
+  box-shadow: 0 2px 5px rgba(0, 0, 0, 0.28);
+  padding: 0;
+  overflow: hidden;
   cursor: default;
   user-select: none;
   transition: transform 0.12s ease, box-shadow 0.12s ease;
-  color: #111827;
+  flex-shrink: 0;
+}
+
+.bc-card-svg img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: fill;
+  pointer-events: none;
+}
+
+.bc-jumbo-corner {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 22px;
+  padding: 1px 0 2px;
+  background: #ffffff;
+  border-radius: 3px;
+  line-height: 0.9;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.bc-jumbo-rank {
+  font-size: 16px;
+  font-weight: 900;
+  letter-spacing: -0.5px;
+}
+
+.bc-jumbo-pip {
+  font-size: 19px;
+  line-height: 0.92;
+  margin-top: 1px;
 }
 
 .bc-card:first-child {
   margin-left: 0;
+}
+
+.bc-fan-row .bc-card.is-suit-gap {
+  margin-left: -20px;
 }
 
 .bc-card.suit-red { color: #cc1f1a; }
@@ -298,15 +335,18 @@ body.suits-4color .bc-card.suit-c { color: #15803d; }
 .bc-card-corner {
   display: flex;
   flex-direction: column;
-  align-items: center;
-  width: 14px;
-  line-height: 0.95;
+  align-items: flex-start;
+  text-align: left;
+  width: auto;
+  line-height: 0.92;
   font-weight: 800;
-  font-size: 13px;
+  font-size: 14px;
 }
 
 .bc-card-pip {
-  font-size: 12px;
+  font-size: 20px;
+  line-height: 0.9;
+  margin-top: 1px;
 }
 
 .bc-card-center {
@@ -315,8 +355,10 @@ body.suits-4color .bc-card.suit-c { color: #15803d; }
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 24px;
-  opacity: 0.25;
+  padding-top: 12px;
+  padding-left: 10px;
+  font-size: 38px;
+  opacity: 0.9;
   pointer-events: none;
 }
 
@@ -360,22 +402,46 @@ body.suits-4color .bc-card.suit-c { color: #15803d; }
 .bc-suit-stack-row {
   display: flex;
   align-items: center;
-  padding-left: 20px;
+  padding-left: 0;
   min-height: 46px;
 }
 
 .bc-suit-stack-row .bc-card {
-  width: 44px;
-  height: 62px;
-  margin-left: -24px;
+  width: 56px;
+  height: 78px;
+  margin-left: -30px;
+  padding: 0;
+}
+
+.bc-suit-stack-row .bc-jumbo-corner {
+  width: 19px;
+  top: 1px;
+  left: 1px;
+}
+
+.bc-suit-stack-row .bc-jumbo-rank {
+  font-size: 14px;
+}
+
+.bc-suit-stack-row .bc-jumbo-pip {
+  font-size: 16px;
 }
 
 .bc-suit-stack-row .bc-card:first-child {
   margin-left: 0;
 }
 
+.bc-fan-row .bc-card.is-suit-gap {
+  margin-left: -20px;
+}
+
+.bc-suit-stack-row .bc-card-pip {
+  font-size: 17px;
+}
+
 .bc-suit-stack-row .bc-card-center {
-  font-size: 18px;
+  font-size: 28px;
+  padding-left: 8px;
 }
 
 /* Center Stage (Teal Box matching Bridge Captain 6.2) */
@@ -460,8 +526,8 @@ body.suits-4color .bc-bid-btn.suit-c { color: #15803d; }
 .bc-felt-s { grid-column: 2; grid-row: 3; }
 
 .bc-trick-card {
-  width: 50px;
-  height: 70px;
+  width: 62px;
+  height: 87px;
   margin: 0 !important;
 }
 

@@ -612,22 +612,33 @@ async function maybeAdvanceAi() {
    RENDERING
    =========================== */
 
+const CARD_SUIT_LETTERS = ["C", "D", "H", "S"];
+
+function cardSvgUrl(cardId) {
+  const suit = CARD_SUIT_LETTERS[cardSuit(cardId)];
+  const r = RANK_CHARS[cardId % 13];
+  const rank = r === "T" ? "10" : r;
+  return `./assets/cards/${rank}${suit}.svg?v=3`;
+}
+
 function renderCardHtml(cardId, { playable = false, hinted = false, faceDown = false, extraClass = "" } = {}) {
   if (faceDown) {
-    return `<div class="bc-card is-back ${extraClass}"></div>`;
+    return `<div class="bc-card bc-card-svg is-back ${extraClass}"><img src="./assets/cards/BACK.svg" alt="Card back" draggable="false" /></div>`;
   }
+  const url = cardSvgUrl(cardId);
+  const label = formatCardSymbol(cardId);
   const suit = cardSuit(cardId);
   const rank = RANK_CHARS[cardId % 13];
   const isRed = suit === DIAMONDS || suit === HEARTS;
   const sCls = ["suit-c", "suit-d", "suit-h", "suit-s"][suit];
   const sym = SUIT_SYMBOLS[suit];
   return `
-    <button type="button" class="bc-card ${isRed ? "suit-red" : "suit-black"} ${sCls} ${playable ? "is-playable" : ""} ${hinted ? "is-hinted" : ""} ${extraClass}" data-play-card="${cardId}" ${playable ? "" : "disabled"}>
-      <div class="bc-card-corner">
-        <span>${rank === "T" ? "10" : rank}</span>
-        <span class="bc-card-pip">${sym}</span>
-      </div>
-      <div class="bc-card-center">${sym}</div>
+    <button type="button" class="bc-card bc-card-svg ${isRed ? "suit-red" : "suit-black"} ${sCls} ${playable ? "is-playable" : ""} ${hinted ? "is-hinted" : ""} ${extraClass}" data-play-card="${cardId}" title="${label}" ${playable ? "" : "disabled"}>
+      <img src="${url}" alt="${label}" draggable="false" />
+      <span class="bc-jumbo-corner" aria-hidden="true">
+        <span class="bc-jumbo-rank">${rank === "T" ? "10" : rank}</span>
+        <span class="bc-jumbo-pip">${sym}</span>
+      </span>
     </button>
   `;
 }
@@ -653,11 +664,15 @@ function renderHorizontalHand(el, seat) {
 
   el.innerHTML = `
     <div class="bc-fan-row">
-      ${cards.map((c) => renderCardHtml(c, {
-        faceDown: !show,
-        playable: legal.has(c),
-        hinted: state.hintCard === c,
-      })).join("")}
+      ${cards.map((c, idx) => {
+        const suitGap = idx > 0 && cardSuit(c) !== cardSuit(cards[idx - 1]);
+        return renderCardHtml(c, {
+          faceDown: !show,
+          playable: legal.has(c),
+          hinted: state.hintCard === c,
+          extraClass: suitGap ? "is-suit-gap" : "",
+        });
+      }).join("")}
     </div>
   `;
 }
@@ -671,7 +686,7 @@ function renderStackedHand(el, seat) {
     el.innerHTML = `<div class="bc-suit-stack-row">${Array.from({ length: Math.min(count, 7) }, () => renderCardHtml(0, { faceDown: true })).join("")}</div>`;
     return;
   }
-  const rows = [DIAMONDS, CLUBS, HEARTS, SPADES].map((suit) => {
+  const rows = SUIT_ORDER_DESC.map((suit) => {
     const sc = cards.filter((c) => cardSuit(c) === suit).sort((a, b) => cardRank(b) - cardRank(a));
     if (!sc.length) return "";
     return `<div class="bc-suit-stack-row">${sc.map((c) => renderCardHtml(c)).join("")}</div>`;
