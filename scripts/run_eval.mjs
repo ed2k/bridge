@@ -57,6 +57,7 @@ function loadScript(relPath, extraGlobals = {}) {
 
 loadScript("web/dds-core.js");
 loadScript("web/suitc-core.js");
+loadScript("web/belief-state-core.js");
 loadScript("web/hybrid-worker-core.js");
 loadScript("web/postmortem-core.js");
 

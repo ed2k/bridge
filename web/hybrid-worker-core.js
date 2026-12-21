@@ -653,8 +653,10 @@
         || (ranks.includes(11) && ranks.length >= 4);
     };
 
+    let normIdx = -1;
     for (const call of context.auctionLog || []) {
       if (!["bid", "pass", "double", "redouble"].includes(call.type)) continue;
+      normIdx += 1;
       const seat = call.seat;
       const side = seat % 2;
       const { hcp, shape } = metrics[seat];
@@ -731,9 +733,14 @@
         }
 
         if (level === 4 && denom === 4 && highest && highest.seat % 2 === side) {
-          if (highest.denomination < 4) sideRkcbTrump[side] = highest.denomination;
-          else if (partnerSuitBySide[side] != null) sideRkcbTrump[side] = partnerSuitBySide[side];
-          else if (sideNaturalSuits[side].length) sideRkcbTrump[side] = sideNaturalSuits[side][sideNaturalSuits[side].length - 1];
+          const intent4nt = root.BeliefStateCore?.classify4ntIntentAt
+            ? root.BeliefStateCore.classify4ntIntentAt(context.auctionLog, normIdx)
+            : "RKCB";
+          if (intent4nt === "RKCB") {
+            if (highest.denomination < 4) sideRkcbTrump[side] = highest.denomination;
+            else if (partnerSuitBySide[side] != null) sideRkcbTrump[side] = partnerSuitBySide[side];
+            else if (sideNaturalSuits[side].length) sideRkcbTrump[side] = sideNaturalSuits[side][sideNaturalSuits[side].length - 1];
+          }
         }
 
         if (meaningScore?.handled) {
@@ -749,6 +756,7 @@
             if (!sideNaturalSuits[side].includes(denom)) sideNaturalSuits[side].push(denom);
           }
           bidsBySeat[seat].push(call);
+          actedBySeat[seat] = true;
           highest = call;
           passes = 0;
           if ((!highest && passes >= 4) || (highest && passes >= 3)) break;
@@ -1663,6 +1671,7 @@
                 if (higherNonAce) logL -= maxPrev >= 9 ? 2.4 : 1.4;
                 if (hasAce) {
                   if (!isNt && maxPrev === 13 && ledSuits.has(leadSuit)) logL -= 2.8;
+                  else if (!isNt && maxPrev === 13) logL -= 2.4;
                   else if (maxPrev <= 11) logL -= isNt ? 1.1 : 1.7;
                   else logL -= isNt ? 0.65 : 1.3;
                 }
@@ -1781,6 +1790,30 @@
     return worlds;
   }
 
+  // HCP-graduated neural belief weighting (ported from ed2k/bid play_hybrid.py)
+  // Ranks: A=1.6, K=1.4, Q=1.0, J=0.75, T=0.50, spot=0.20; asymmetric 0.5x damping for defenders.
+  const NEURAL_BELIEF_RANK_WEIGHT = { 14: 1.6, 13: 1.4, 12: 1.0, 11: 0.75, 10: 0.5 };
+  function neuralBeliefLogWeight(world, seats, context, options) {
+    const probs = context?.beliefProbs;
+    const baseBeta = Number(options?.beliefBeta ?? context?.beliefBeta ?? 0);
+    if (!probs || !(baseBeta > 0)) return 0;
+    const isDefenderActor = context?.declarer != null && context?.seat != null
+      && (context.seat % 2 !== context.declarer % 2);
+    const effBeta = isDefenderActor ? baseBeta * 0.5 : baseBeta;
+    let total = 0;
+    for (const seat of seats) {
+      const seatProbs = probs[seat];
+      if (!seatProbs || !world[seat]) continue;
+      for (const card of world[seat]) {
+        const p = Number(seatProbs[card]);
+        if (!Number.isFinite(p)) continue;
+        const rw = NEURAL_BELIEF_RANK_WEIGHT[cardRank(card)] ?? 0.20;
+        total += effBeta * rw * Math.log(clamp(p, 1e-4, 1.0));
+      }
+    }
+    return total;
+  }
+
   function sampleWorlds(context, options, random) {
     const visible = context.visibleHands || Array.from({ length: 4 }, () => null);
     if (visible.length !== 4) throw new Error("Visible information must describe four seats.");
@@ -1811,18 +1844,30 @@
     const target = clamp(Math.round(options.samples || 12), 1, 64);
     const playedBySeat = context.phase === "play" ? playedCardsBySeat(context) : null;
     const hasAuction = (context.auctionLog || []).some((call) => ["bid", "pass", "double", "redouble"].includes(call.type));
+    const hasBeliefProbs = Boolean(context.beliefProbs && Number(options?.beliefBeta ?? context.beliefBeta ?? 0) > 0);
+    const hasWorldPrior = hasAuction || hasBeliefProbs;
+    const beliefConstraints = (hasAuction && root.BeliefStateCore?.analyzeAuctionBeliefs)
+      ? root.BeliefStateCore.toSeatConstraints(
+          root.BeliefStateCore.analyzeAuctionBeliefs(context.auctionLog),
+          { hcpSlack: 1 },
+        )
+      : null;
 
     const canEnumerate = deck.length <= 16 && combinationCount <= combinationLimit && seats.length <= 3;
     if (canEnumerate) {
       const enumerated = enumerateWorlds(deck, seats, counts, visible, combinationLimit).filter(validWorld);
       if (enumerated.length) {
-        if (hasAuction) {
+        if (hasWorldPrior) {
           const scored = enumerated.map((world) => {
             const fullWorld = playedBySeat
               ? world.map((hand, seat) => [...hand, ...playedBySeat[seat]])
               : world;
-            const logL = auctionLogLikelihood(fullWorld, context)
-              + (context.phase === "play" ? playLogLikelihood(fullWorld, context) : 0);
+            const logL = (hasAuction ? auctionLogLikelihood(fullWorld, context) : 0)
+              + (beliefConstraints && root.BeliefStateCore?.beliefStateLogLikelihood
+                ? root.BeliefStateCore.beliefStateLogLikelihood(fullWorld, beliefConstraints, seats, { supplementalOnly: true })
+                : 0)
+              + (context.phase === "play" && hasAuction ? playLogLikelihood(fullWorld, context) : 0)
+              + neuralBeliefLogWeight(world, seats, context, options);
             return { world, logL };
           });
           let maxLogL = -Infinity;
@@ -1885,7 +1930,7 @@
 
     const seen = new Set();
 
-    if (hasAuction) {
+    if (hasWorldPrior) {
       const highContract = (context.contract?.level ?? 0) >= 5;
       const poolGoal = highContract
         ? Math.min(1800, Math.max(600, target * 120))
@@ -1907,8 +1952,12 @@
         const fullWorld = playedBySeat
           ? world.map((hand, seat) => [...hand, ...playedBySeat[seat]])
           : world;
-        const logL = auctionLogLikelihood(fullWorld, context)
-          + (context.phase === "play" ? playLogLikelihood(fullWorld, context) : 0);
+        const logL = (hasAuction ? auctionLogLikelihood(fullWorld, context) : 0)
+          + (beliefConstraints && root.BeliefStateCore?.beliefStateLogLikelihood
+            ? root.BeliefStateCore.beliefStateLogLikelihood(fullWorld, beliefConstraints, seats, { supplementalOnly: true })
+            : 0)
+          + (context.phase === "play" && hasAuction ? playLogLikelihood(fullWorld, context) : 0)
+          + neuralBeliefLogWeight(world, seats, context, options);
         candidates.push({ world, logL, exact: false });
       }
       if (candidates.length) {
@@ -3256,6 +3305,444 @@
     return { results: out, ddsSolves: solves };
   }
 
+  // -------------------------------------------------------------------------
+  // Alpha-Mu Pareto-Front Single-Dummy Play Search (ported from ed2k/bid sds.py)
+  // Prevents strategy fusion at interior Max nodes using Pareto-pruned outcome
+  // fronts (union at Max nodes, component-wise minMerge at Min nodes).
+  // -------------------------------------------------------------------------
+
+  function canonicalLegalCards(hand, trick) {
+    const cards = legalCards(hand, trick);
+    if (cards.length <= 1) return cards;
+    const ordered = [...cards].sort((a, b) => {
+      const sa = cardSuit(a);
+      const sb = cardSuit(b);
+      if (sa !== sb) return sa - sb;
+      return cardRank(b) - cardRank(a);
+    });
+    const out = [];
+    let prevSuit = -1;
+    let prevRank = -1;
+    for (const c of ordered) {
+      const s = cardSuit(c);
+      const r = cardRank(c);
+      if (s === prevSuit && prevRank === r + 1) {
+        prevRank = r;
+        continue;
+      }
+      out.push(c);
+      prevSuit = s;
+      prevRank = r;
+    }
+    return out;
+  }
+
+  function vectorWeightedMean(vec, weights) {
+    if (!vec || !vec.length) return 0;
+    if (!weights || weights.length !== vec.length) {
+      let s = 0;
+      for (let i = 0; i < vec.length; i += 1) s += vec[i];
+      return s / vec.length;
+    }
+    let s = 0;
+    let wSum = 0;
+    for (let i = 0; i < vec.length; i += 1) {
+      const w = weights[i] ?? 1;
+      s += vec[i] * w;
+      wSum += w;
+    }
+    return wSum > 0 ? s / wSum : 0;
+  }
+
+  function paretoPruneFront(vectors, cap = 24, weights = null) {
+    if (!vectors || !vectors.length) return [];
+    const seen = new Set();
+    const unique = [];
+    for (const v of vectors) {
+      const key = v.join(",");
+      if (!seen.has(key)) {
+        seen.add(key);
+        unique.push(v);
+      }
+    }
+    if (unique.length <= 1) return unique;
+    const scored = unique.map((v) => ({ v, m: vectorWeightedMean(v, weights) }));
+    scored.sort((a, b) => {
+      if (b.m !== a.m) return b.m - a.m;
+      for (let i = 0; i < a.v.length; i += 1) {
+        if (b.v[i] !== a.v[i]) return b.v[i] - a.v[i];
+      }
+      return 0;
+    });
+    const kept = [];
+    for (const { v } of scored) {
+      let dominated = false;
+      for (let k = 0; k < kept.length; k += 1) {
+        const dom = kept[k];
+        let allGe = true;
+        for (let i = 0; i < v.length; i += 1) {
+          if (dom[i] < v[i]) {
+            allGe = false;
+            break;
+          }
+        }
+        if (allGe) {
+          dominated = true;
+          break;
+        }
+      }
+      if (!dominated) {
+        kept.push(v);
+        if (cap && kept.length >= cap) break;
+      }
+    }
+    return kept;
+  }
+
+  function unionFronts(fronts, cap = 24, weights = null) {
+    const pool = [];
+    for (const f of fronts) {
+      for (const v of f) pool.push(v);
+    }
+    return paretoPruneFront(pool, cap, weights);
+  }
+
+  function minMergeFronts(branchFronts, numWorlds, cap = 24, weights = null) {
+    if (!branchFronts || !branchFronts.length) {
+      return [new Array(numWorlds).fill(0)];
+    }
+    let acc = null;
+    for (const [subIdx, front] of branchFronts) {
+      const lifted = [];
+      for (const vec of front) {
+        const row = new Array(numWorlds).fill(null);
+        for (let k = 0; k < subIdx.length; k += 1) {
+          row[subIdx[k]] = vec[k];
+        }
+        lifted.push(row);
+      }
+      if (!lifted.length) continue;
+      if (!acc) {
+        acc = lifted;
+        continue;
+      }
+      const combined = [];
+      const seen = new Set();
+      for (const a of acc) {
+        for (const b of lifted) {
+          const merged = new Array(numWorlds);
+          for (let j = 0; j < numWorlds; j += 1) {
+            const aj = a[j];
+            const bj = b[j];
+            if (aj != null && bj != null) merged[j] = aj < bj ? aj : bj;
+            else if (aj != null) merged[j] = aj;
+            else merged[j] = bj;
+          }
+          const key = merged.map((x) => (x == null ? "_" : x)).join(",");
+          if (!seen.has(key)) {
+            seen.add(key);
+            combined.push(merged);
+          }
+        }
+      }
+      combined.sort((a, b) => {
+        let sa = 0;
+        let sb = 0;
+        for (let j = 0; j < numWorlds; j += 1) {
+          const w = weights ? (weights[j] ?? 1) : 1;
+          if (a[j] != null) sa += a[j] * w;
+          if (b[j] != null) sb += b[j] * w;
+        }
+        return sb - sa;
+      });
+      const pruned = [];
+      for (const cand of combined) {
+        let dominated = false;
+        for (let k = 0; k < pruned.length; k += 1) {
+          const dom = pruned[k];
+          let allGe = true;
+          for (let j = 0; j < numWorlds; j += 1) {
+            const d = dom[j];
+            const c = cand[j];
+            if (d === c) continue;
+            if (d == null || c == null || d < c) {
+              allGe = false;
+              break;
+            }
+          }
+          if (allGe) {
+            dominated = true;
+            break;
+          }
+        }
+        if (!dominated) {
+          pruned.push(cand);
+          if (cap && pruned.length >= cap) break;
+        }
+      }
+      acc = pruned;
+    }
+    if (!acc || !acc.length) return [new Array(numWorlds).fill(0)];
+    const finalVecs = acc.map((r) => r.map((x) => (x == null ? 0 : x)));
+    return paretoPruneFront(finalVecs, cap, weights);
+  }
+
+  function bestFrontVector(front, weights = null, target = null) {
+    if (!front || !front.length) return null;
+    let best = front[0];
+    let bestKey = -Infinity;
+    let bestMean = -Infinity;
+    for (const vec of front) {
+      const m = vectorWeightedMean(vec, weights);
+      let pMake = 0;
+      if (target != null) {
+        let wSum = 0;
+        let hit = 0;
+        for (let i = 0; i < vec.length; i += 1) {
+          const w = weights ? (weights[i] ?? 1) : 1;
+          wSum += w;
+          if (vec[i] >= target) hit += w;
+        }
+        pMake = wSum > 0 ? hit / wSum : 0;
+      }
+      const key = target != null ? (pMake * 1.5 + m * 0.35) : m;
+      if (key > bestKey + 1e-9 || (Math.abs(key - bestKey) <= 1e-9 && m > bestMean)) {
+        best = vec;
+        bestKey = key;
+        bestMean = m;
+      }
+    }
+    return best;
+  }
+
+  async function solveAlphaMu({
+    context,
+    samples,
+    contenders,
+    dds,
+    deadline,
+    target,
+    declarerVul,
+    past,
+    futureTricks,
+    maxPly = 2,
+    frontCap = 24,
+    maxLeafSolves = 96,
+  }) {
+    const out = new Map();
+    if (!dds || !contenders || contenders.length < 2 || !samples || samples.length < 2) {
+      return { results: out, ddsSolves: 0, worldsUsed: 0 };
+    }
+    const trump = context.contract.denomination;
+    const ddsTrump = DENOMINATION_TO_DDS[trump];
+    const declarer = context.declarer;
+    const maxSideSet = new Set([declarer, (declarer + 2) % 4]);
+    const doubled = context.doubled || 0;
+
+    // Select up to 6 representative worlds (highest-weight first, or evenly strided if uniform)
+    const maxW = Math.min(samples.length, 6);
+    const hasVariedWeights = samples.some((s) => Math.abs((s.weight ?? 1) - (samples[0].weight ?? 1)) > 1e-6);
+    const selectedSamples = hasVariedWeights
+      ? [...samples].sort((a, b) => (b.weight ?? 1) - (a.weight ?? 1)).slice(0, maxW)
+      : Array.from({ length: maxW }, (_, i) => samples[Math.floor((i * samples.length) / maxW)]);
+    const rawWeights = selectedSamples.map((s) => Math.max(1e-6, s.weight ?? 1));
+    const weightTotal = rawWeights.reduce((a, b) => a + b, 0) || 1;
+    const normWeights = rawWeights.map((w) => w / weightTotal);
+
+    const ddLeafCache = new Map();
+    let leafSolves = 0;
+    let aborted = false;
+
+    const removeCard = (arr, card) => {
+      const idx = arr.indexOf(card);
+      if (idx < 0) return arr.slice();
+      const copy = arr.slice();
+      copy.splice(idx, 1);
+      return copy;
+    };
+
+    const applyMove = (st, worlds, card) => {
+      const seat = st.toPlay;
+      const trick = [...st.trick, { seat, card }];
+      const maxHands = {
+        [declarer]: seat === declarer ? removeCard(st.maxHands[declarer], card) : st.maxHands[declarer],
+        [(declarer + 2) % 4]: seat === ((declarer + 2) % 4)
+          ? removeCard(st.maxHands[(declarer + 2) % 4], card)
+          : st.maxHands[(declarer + 2) % 4],
+      };
+      const newWorlds = worlds.map((w) => {
+        const nw = [w[0], w[1], w[2], w[3]];
+        nw[seat] = removeCard(w[seat], card);
+        return nw;
+      });
+      if (trick.length === 4) {
+        const winner = trickWinner(trick, trump);
+        return {
+          st: {
+            toPlay: winner,
+            leader: winner,
+            trick: [],
+            tmax: st.tmax + (maxSideSet.has(winner) ? 1 : 0),
+            remTricks: st.remTricks - 1,
+            maxHands,
+          },
+          worlds: newWorlds,
+        };
+      }
+      return {
+        st: {
+          toPlay: (seat + 1) % 4,
+          leader: st.leader,
+          trick,
+          tmax: st.tmax,
+          remTricks: st.remTricks,
+          maxHands,
+        },
+        worlds: newWorlds,
+      };
+    };
+
+    const evalLeaf = async (st, worlds) => {
+      if (st.remTricks <= 0 || !worlds.length) {
+        return [new Array(worlds.length).fill(st.tmax)];
+      }
+      const vec = new Array(worlds.length);
+      const leaderIsMax = maxSideSet.has(st.leader);
+      for (let i = 0; i < worlds.length; i += 1) {
+        if (performance.now() >= deadline) {
+          aborted = true;
+          return null;
+        }
+        const pbn = dds.toPbn(worlds[i]);
+        const cacheKey = `${st.leader}|${pbn}`;
+        let bestSideTricks = ddLeafCache.get(cacheKey);
+        if (bestSideTricks == null) {
+          if (leafSolves >= maxLeafSolves) {
+            aborted = true;
+            return null;
+          }
+          try {
+            const scores = await dds.solvePlays({
+              pbn,
+              trump: ddsTrump,
+              first: st.leader,
+              trick: [],
+            }, ddsTimeBudget(deadline));
+            leafSolves += 1;
+            const vals = Object.values(scores || {});
+            bestSideTricks = vals.length ? Math.max(...vals) : 0;
+            ddLeafCache.set(cacheKey, bestSideTricks);
+          } catch {
+            aborted = true;
+            return null;
+          }
+        }
+        const declRem = leaderIsMax ? bestSideTricks : (st.remTricks - bestSideTricks);
+        vec[i] = st.tmax + declRem;
+      }
+      return [vec];
+    };
+
+    const searchFront = async (st, worlds, mRemaining, subWeights) => {
+      if (aborted || performance.now() >= deadline) {
+        aborted = true;
+        return null;
+      }
+      if (st.remTricks <= 0) {
+        return [new Array(worlds.length).fill(st.tmax)];
+      }
+      if (!st.trick.length && mRemaining <= 0) {
+        return evalLeaf(st, worlds);
+      }
+      if (maxSideSet.has(st.toPlay)) {
+        const moves = canonicalLegalCards(st.maxHands[st.toPlay], st.trick);
+        if (!moves.length) return evalLeaf(st, worlds);
+        const childFronts = [];
+        for (const c of moves) {
+          const next = applyMove(st, worlds, c);
+          const cf = await searchFront(next.st, next.worlds, mRemaining - 1, subWeights);
+          if (!cf) return null;
+          childFronts.push(cf);
+        }
+        return unionFronts(childFronts, frontCap, subWeights);
+      }
+      // MIN node: collect canonical legal cards across worlds and minMerge per legal world subset
+      const seat = st.toPlay;
+      const unionMoves = [];
+      const seenMoves = new Set();
+      const legalPerWorld = worlds.map((w) => {
+        const leg = canonicalLegalCards(w[seat], st.trick);
+        for (const c of leg) {
+          if (!seenMoves.has(c)) {
+            seenMoves.add(c);
+            unionMoves.push(c);
+          }
+        }
+        return new Set(legalCards(w[seat], st.trick));
+      });
+      const branchFronts = [];
+      for (const c of unionMoves) {
+        const subIdx = [];
+        const subWorlds = [];
+        const childWeights = [];
+        for (let j = 0; j < worlds.length; j += 1) {
+          if (legalPerWorld[j].has(c)) {
+            subIdx.push(j);
+            subWorlds.push(worlds[j]);
+            childWeights.push(subWeights[j]);
+          }
+        }
+        if (!subWorlds.length) continue;
+        const next = applyMove(st, subWorlds, c);
+        const cf = await searchFront(next.st, next.worlds, mRemaining, childWeights);
+        if (!cf) return null;
+        branchFronts.push([subIdx, cf]);
+      }
+      return minMergeFronts(branchFronts, worlds.length, frontCap, subWeights);
+    };
+
+    const rootWorlds = selectedSamples.map((s) => s.world.map((h) => [...h]));
+    const rootState = {
+      toPlay: context.seat,
+      leader: context.seat,
+      trick: [],
+      tmax: past,
+      remTricks: futureTricks,
+      maxHands: {
+        [declarer]: [...rootWorlds[0][declarer]],
+        [(declarer + 2) % 4]: [...rootWorlds[0][(declarer + 2) % 4]],
+      },
+    };
+
+    for (const contender of contenders) {
+      if (aborted || performance.now() >= deadline || leafSolves >= maxLeafSolves) break;
+      const next = applyMove(rootState, rootWorlds, contender.card);
+      const front = await searchFront(next.st, next.worlds, Math.max(0, maxPly - 1), normWeights);
+      if (!front || aborted) break;
+      const bestVec = bestFrontVector(front, normWeights, target);
+      if (!bestVec) continue;
+      let meanTricks = 0;
+      let makeProb = 0;
+      let meanScore = 0;
+      for (let i = 0; i < bestVec.length; i += 1) {
+        const w = normWeights[i];
+        const tr = bestVec[i];
+        meanTricks += tr * w;
+        if (tr >= target) makeProb += w;
+        meanScore += scoreContract(context.contract, tr, doubled, declarerVul) * w;
+      }
+      out.set(contender.card, {
+        meanTricks,
+        makeProb,
+        actorScore: meanScore,
+        vector: bestVec,
+        frontSize: front.length,
+      });
+    }
+
+    return { results: out, ddsSolves: leafSolves, worldsUsed: rootWorlds.length };
+  }
+
   async function evaluatePlay(request, dds, deadline, suitc = null) {
     const { context, options } = request;
     const started = performance.now();
@@ -3527,6 +4014,85 @@
       }
     }
 
+    // 4A-2. Triggered Alpha-Mu Pareto-Front Single-Dummy Search on close declarer-side leads
+    // Eliminates strategy fusion across declarer lead + dummy 3rd-hand commitment with exact MIN/MAX fronts.
+    const alphaMuBonus = new Map();
+    const alphaMuDetails = new Map();
+    let alphaMuUsed = false;
+    if (
+      actorDeclarerSide
+      && (context.trick || []).length === 0
+      && futureTricks >= 2
+      && futureTricks <= 6
+      && dds
+      && options.dds !== false
+      && options.alphaMu !== false
+      && validScored.length >= 2
+      && samples.length >= 2
+      && (deadline - performance.now()) >= 160
+    ) {
+      const amContenders = [...validScored]
+        .sort((a, b) => (b.actorScore - a.actorScore) || (b.goalProbability - a.goalProbability))
+        .filter((item) => (bestScore - item.actorScore) <= 60
+          && (bestTricks - item.actorTricks) <= 0.12)
+        .slice(0, 3);
+      if (amContenders.length >= 2) {
+        const amRes = await solveAlphaMu({
+          context,
+          samples,
+          contenders: amContenders,
+          dds,
+          deadline: deadline - 30,
+          target,
+          declarerVul,
+          past,
+          futureTricks,
+          maxPly: 2,
+          frontCap: 24,
+          maxLeafSolves: 96,
+        });
+        ddsSolves += amRes.ddsSolves;
+        if (amRes.results.size === amContenders.length) {
+          alphaMuUsed = true;
+          const entries = amContenders.map((c) => {
+            const res = amRes.results.get(c.card);
+            const boundedTricks = Math.min(c.actorTricks, res.meanTricks);
+            const boundedMake = Math.min(c.goalProbability, res.makeProb);
+            const boundedScore = Math.min(c.actorScore, res.actorScore);
+            return {
+              card: c.card,
+              meanTricks: boundedTricks,
+              makeProb: boundedMake,
+              actorScore: boundedScore,
+              frontSize: res.frontSize,
+              util: boundedMake * 0.65 + (boundedTricks / Math.max(1, past + futureTricks)) * 0.25 + (boundedScore / 1000) * 0.10,
+            };
+          });
+          const maxMake = Math.max(...entries.map((e) => e.makeProb));
+          const minMake = Math.min(...entries.map((e) => e.makeProb));
+          const maxTr = Math.max(...entries.map((e) => e.meanTricks));
+          const minTr = Math.min(...entries.map((e) => e.meanTricks));
+          const maxUtil = Math.max(...entries.map((e) => e.util));
+          const minUtil = Math.min(...entries.map((e) => e.util));
+          if ((maxMake - minMake) >= 0.04 || (maxTr - minTr) >= 0.08) {
+            const span = Math.max(1e-4, maxUtil - minUtil);
+            for (const e of entries) {
+              const norm = (e.util - minUtil) / span;
+              alphaMuBonus.set(e.card, norm * 0.04 - (1 - norm) * 0.11);
+              alphaMuDetails.set(e.card, {
+                used: true,
+                meanTricks: e.meanTricks,
+                makeProb: e.makeProb,
+                frontSize: e.frontSize,
+                worlds: amRes.worldsUsed,
+                leafSolves: amRes.ddsSolves,
+              });
+            }
+          }
+        }
+      }
+    }
+
     // 4B. Single-Suit Combination & Safety-Play Tiebreaker (SuitC WASM with Pure-JS SuitC-Lite fallback)
     // Fires when declarer/dummy leads a fresh suit and >= 2 close contenders are in the SAME suit.
     const suitCBonus = new Map();
@@ -3756,6 +4322,56 @@
             }
           }
         }
+      } else {
+        // Visibility-aware avoidOvertakePartner (ported from ed2k/bid play_hybrid.py):
+        // When following suit and partner is already winning with a card that cannot be beaten by any
+        // remaining unseen card behind us (or in 4th seat), penalize overtaking on DDS ties.
+        const trumpSuit = context.contract?.denomination;
+        const tiedPool = validScored.filter(
+          (item) => (bestTricks - item.actorTricks) <= 0.04 && (bestScore - item.actorScore) <= 20,
+        );
+        if (tiedPool.length >= 2) {
+          const curWinner = trickWinner(activeTrick, trumpSuit);
+          const partnerWinning = curWinner % 2 === context.seat % 2;
+          if (partnerWinning) {
+            const winEntry = activeTrick.find((p) => p.seat === curWinner);
+            if (winEntry && cardSuit(winEntry.card) === ledSuit) {
+              const partnerRank = cardRank(winEntry.card);
+              const visibleInSuit = new Set();
+              for (const c of publicPlayedCards(context)) {
+                if (cardSuit(c) === ledSuit) visibleInSuit.add(cardRank(c));
+              }
+              for (const p of activeTrick) {
+                if (cardSuit(p.card) === ledSuit) visibleInSuit.add(cardRank(p.card));
+              }
+              for (const hand of context.visibleHands || []) {
+                if (!Array.isArray(hand)) continue;
+                for (const c of hand) {
+                  if (cardSuit(c) === ledSuit) visibleInSuit.add(cardRank(c));
+                }
+              }
+              let higherUnseen = false;
+              if (activeTrick.length < 3) {
+                for (let rk = partnerRank + 1; rk <= 14; rk += 1) {
+                  if (!visibleInSuit.has(rk)) {
+                    higherUnseen = true;
+                    break;
+                  }
+                }
+              }
+              if (!higherUnseen) {
+                for (const item of tiedPool) {
+                  const r = cardRank(item.card);
+                  if (r > partnerRank) {
+                    conserveBonus.set(item.card, (conserveBonus.get(item.card) ?? 0) - 0.025);
+                  } else {
+                    conserveBonus.set(item.card, (conserveBonus.get(item.card) ?? 0) + 0.015 - (r - 2) * 0.0008);
+                  }
+                }
+              }
+            }
+          }
+        }
       }
     }
 
@@ -3853,6 +4469,36 @@
           for (const li of lowItems) {
             conserveBonus.set(li.card, (conserveBonus.get(li.card) ?? 0) - 0.025);
           }
+        }
+      }
+    }
+
+    // 4D-3. Mid-Game Defensive Master Lead Tiebreaker (ported from ed2k/bid play_hybrid.py)
+    // On non-opening defensive leads, when cashing a guaranteed side-suit master card is DDS-tied,
+    // slightly prefer taking the sure winner over a passive shift.
+    if (
+      !actorDeclarerSide
+      && !isOpeningLead
+      && activeTrick.length === 0
+      && validScored.length >= 2
+    ) {
+      const playedSetMid = new Set(publicPlayedCards(context));
+      const trumpMid = context.contract?.denomination;
+      for (const item of validScored) {
+        if ((bestScore - item.actorScore) > 20 || (bestTricks - item.actorTricks) > 0.04) continue;
+        const s = cardSuit(item.card);
+        if (s === trumpMid) continue;
+        const r = cardRank(item.card);
+        let isVisibleMaster = true;
+        for (let rk = r + 1; rk <= 14; rk += 1) {
+          const higherCard = s * 13 + (rk - 2);
+          if (!playedSetMid.has(higherCard)) {
+            isVisibleMaster = false;
+            break;
+          }
+        }
+        if (isVisibleMaster) {
+          conserveBonus.set(item.card, (conserveBonus.get(item.card) ?? 0) + 0.018);
         }
       }
     }
@@ -4208,6 +4854,24 @@
             }
           }
         }
+
+        // 4E-6c: Lightweight NT opening-lead tiebreaker (ported from ed2k/bid play_hybrid.py, capped <= 0.045)
+        // On DDS near-ties against non-slam NT, mildly favor longer suits, top of touching honor sequences,
+        // and suits not naturally bid by declarer's side.
+        if (contractLevelLead < 6) {
+          for (const item of validScored) {
+            if ((bestTricks - item.actorTricks) > 0.08 || (bestScore - item.actorScore) > 45) continue;
+            const s = cardSuit(item.card);
+            const r = cardRank(item.card);
+            const sr = suitRanks[s];
+            let ntTb = 0;
+            if (sr.length >= 6) ntTb += 0.028;
+            else if (sr.length === 5) ntTb += 0.012;
+            if (r >= 10 && sr.includes(r - 1) && !sr.includes(r + 1)) ntTb += 0.012;
+            if (!oppBidSuits.has(s)) ntTb += 0.006;
+            if (ntTb > 0) addLeadBonus(item.card, Math.min(0.045, ntTb));
+          }
+        }
       }
     }
 
@@ -4230,7 +4894,8 @@
             ? clamp(0.30 * impComponent + 0.45 * scoreComponent + 0.17 * goalComponent + 0.08 * trickComponent, 0, 1)
             : clamp(0.55 * impComponent + 0.25 * scoreComponent + 0.12 * goalComponent + 0.08 * trickComponent, 0, 1))
           : clamp(0.65 * scoreComponent + 0.25 * goalComponent + 0.10 * trickComponent, 0, 1));
-      const adj = (suitCBonus.get(item.card) ?? 0)
+      const adj = (alphaMuBonus.get(item.card) ?? 0)
+        + (suitCBonus.get(item.card) ?? 0)
         + (pseudoBonus.get(item.card) ?? 0)
         + (conserveBonus.get(item.card) ?? 0)
         + (openingLeadBonus.get(item.card) ?? 0);
@@ -4285,6 +4950,9 @@
             runnerUpCard: twoPlyRunnerUp?.card ?? null,
             runnerUpGoal: twoPlyRunnerUp?.twoPlyGoal ?? null,
           }
+        : null,
+      alphaMu: (alphaMuUsed && alphaMuDetails.get(chosen.card))
+        ? alphaMuDetails.get(chosen.card)
         : null,
       suitC: suitCDetails.get(chosen.card) || null,
       suitCLite: suitCDetails.get(chosen.card) || null,
@@ -4913,7 +5581,9 @@
   const api = {
     actionForBidId,
     auctionComplete,
+    bestFrontVector,
     bidIdForAction,
+    canonicalLegalCards,
     chooseHeuristicBid,
     chooseSingleDummyDefenderCard,
     combineCandidates,
@@ -4925,7 +5595,10 @@
     inferVoids,
     legalBidIds,
     legalCards,
+    minMergeFronts,
     mulberry32,
+    neuralBeliefLogWeight,
+    paretoPruneFront,
     parseRequiresExpression,
     publicPlayedCards,
     rolloutAuction,
@@ -4936,8 +5609,10 @@
     simulateFromStart,
     simulateImperfectWorld,
     simulateWorld,
+    solveAlphaMu,
     solveSingleSuitLite,
     trickWinner,
+    unionFronts,
   };
   root.HybridWorkerCore = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;

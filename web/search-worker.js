@@ -27,6 +27,7 @@ function ensureCoreScripts() {
   if (!coreScriptsPromise) {
     coreScriptsPromise = (async () => {
       await importScriptWithRetry("./dds-core.js");
+      await importScriptWithRetry("./belief-state-core.js");
       await importScriptWithRetry("./hybrid-worker-core.js");
     })().catch((error) => {
       coreScriptsPromise = null;
