@@ -283,7 +283,8 @@ body.bc-dark .bc-menubar {
   flex-shrink: 0;
 }
 
-.bc-card-svg img {
+.bc-card-svg img,
+.bc-card-svg > svg {
   display: block;
   width: 100%;
   height: 100%;

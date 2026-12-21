@@ -41,6 +41,7 @@ import {
   runAiAuction,
 } from "./bc-bidder.js";
 import { ChmHelpViewer } from "./chm-viewer.js";
+import { renderCardSvg, renderCardBackSvg } from "./card-svg.js";
 
 const BC_STORAGE_KEY = "bc62_noserver_state_v1";
 const DDS_STORAGE_KEY = "dds_noserver_state_v1";
@@ -612,20 +613,10 @@ async function maybeAdvanceAi() {
    RENDERING
    =========================== */
 
-const CARD_SUIT_LETTERS = ["C", "D", "H", "S"];
-
-function cardSvgUrl(cardId) {
-  const suit = CARD_SUIT_LETTERS[cardSuit(cardId)];
-  const r = RANK_CHARS[cardId % 13];
-  const rank = r === "T" ? "10" : r;
-  return `./assets/cards/${rank}${suit}.svg?v=3`;
-}
-
 function renderCardHtml(cardId, { playable = false, hinted = false, faceDown = false, extraClass = "" } = {}) {
   if (faceDown) {
-    return `<div class="bc-card bc-card-svg is-back ${extraClass}"><img src="./assets/cards/BACK.svg" alt="Card back" draggable="false" /></div>`;
+    return `<div class="bc-card bc-card-svg is-back ${extraClass}" aria-label="Card back">${renderCardBackSvg()}</div>`;
   }
-  const url = cardSvgUrl(cardId);
   const label = formatCardSymbol(cardId);
   const suit = cardSuit(cardId);
   const rank = RANK_CHARS[cardId % 13];
@@ -633,8 +624,8 @@ function renderCardHtml(cardId, { playable = false, hinted = false, faceDown = f
   const sCls = ["suit-c", "suit-d", "suit-h", "suit-s"][suit];
   const sym = SUIT_SYMBOLS[suit];
   return `
-    <button type="button" class="bc-card bc-card-svg ${isRed ? "suit-red" : "suit-black"} ${sCls} ${playable ? "is-playable" : ""} ${hinted ? "is-hinted" : ""} ${extraClass}" data-play-card="${cardId}" title="${label}" ${playable ? "" : "disabled"}>
-      <img src="${url}" alt="${label}" draggable="false" />
+    <button type="button" class="bc-card bc-card-svg ${isRed ? "suit-red" : "suit-black"} ${sCls} ${playable ? "is-playable" : ""} ${hinted ? "is-hinted" : ""} ${extraClass}" data-play-card="${cardId}" title="${label}" aria-label="${label}" ${playable ? "" : "disabled"}>
+      ${renderCardSvg(cardId)}
       <span class="bc-jumbo-corner" aria-hidden="true">
         <span class="bc-jumbo-rank">${rank === "T" ? "10" : rank}</span>
         <span class="bc-jumbo-pip">${sym}</span>
