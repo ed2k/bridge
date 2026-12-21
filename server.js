@@ -17,6 +17,7 @@ const app = express();
 app.use(express.json({ limit: "64kb" }));
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = "0.0.0.0";
+const noserverDir = path.join(__dirname, "noserver");
 const webDir = path.join(__dirname, "web");
 const ortDistDir = path.join(__dirname, "node_modules", "onnxruntime-web", "dist");
 
@@ -399,6 +400,7 @@ app.get("/api/remote-bot/:action", async (req, res) => {
 });
 
 app.use("/assets/ort", express.static(ortDistDir, { setHeaders: setAssetHeaders }));
+app.use("/noserver", express.static(noserverDir, { setHeaders: setAssetHeaders }));
 app.use(express.static(webDir, { setHeaders: setAssetHeaders }));
 
 app.get("/", (_req, res) => {
