@@ -1389,13 +1389,18 @@
         if (has(13)) logL += 1.0;
         else if (suitRanks.length < 5) logL -= 0.8;
       } else if (rank === 10) {
-        // Coded 10 / interior-sequence lead against NT: denies Jack (JT9 leads J),
-        // strongly favors QT9x / KT9x interior sequence with 4+ length over short holdings.
+        // Coded 10 / interior-sequence / top-of-T9 sequence lead against NT:
+        // denies Jack (JT9 leads J), strongly favors QT9x / KT9x interior sequence
+        // or 4+/5+ card T98x / T9xxx top-of-sequence length over short holdings.
         if (has(11)) logL -= 2.0;
         if (has(9) && (has(12) || has(13))) logL += 1.5;
-        else if (has(9)) logL += 0.4;
+        else if (has(9) && has(8)) logL += 1.25;
+        else if (has(9)) logL += 0.5;
+        else logL -= 0.7;
         if (suitRanks.length >= 4 && (has(12) || has(13))) logL += 0.7;
-        else if (suitRanks.length <= 2) logL -= 0.7;
+        else if (suitRanks.length >= 5 && has(9)) logL += 1.15;
+        else if (suitRanks.length >= 4 && has(9)) logL += 0.65;
+        else if (suitRanks.length <= 2) logL -= 0.85;
       } else if (rank <= 9) {
         const declBidLedSuit = (context.auctionLog || []).some(
           (call) => call.type === "bid" && call.seat % 2 === declSide && call.denomination === suit && call.level <= 3,
@@ -1547,6 +1552,7 @@
           // Early low-card switch (especially into dummy's visible honor strength) strongly suggests
           // a singleton or doubleton looking for a ruff, rather than underleading an unsupported Ace/King.
           const dummyRanks = heldAtTrick(dummySeat, leadSuit);
+          const leadingIntoDummy = (leadSeat + 3) % 4 === dummySeat;
           const dummyHasStrongHonor = dummyRanks.some((r) => r >= 12)
             || dummyRanks.filter((r) => r >= 11).length >= 2;
           if (leadRank === 13 && remRanks.length >= 2) {
@@ -1559,12 +1565,12 @@
             if (remRanks.includes(14)) logL -= 1.5;
             if (remRanks.includes(13) && remRanks.includes(12)) logL -= 1.6;
             if (remRanks.length === 1) {
-              logL += dummyHasStrongHonor ? 2.1 : 1.3;
+              logL += (dummyHasStrongHonor && leadingIntoDummy) ? 2.1 : 1.1;
             } else if (remRanks.length === 2 && remRanks.every((r) => r <= leadRank)) {
-              logL += dummyHasStrongHonor ? 0.65 : 0.35;
+              logL += (dummyHasStrongHonor && leadingIntoDummy) ? 0.65 : 0.3;
             } else if (remRanks.length === 2 && remRanks.some((r) => r > leadRank)) {
               logL -= remRanks.some((r) => r >= 11 && r > leadRank) ? 1.25 : 0.95;
-            } else if (dummyHasStrongHonor && remRanks.length >= 3) {
+            } else if (dummyHasStrongHonor && leadingIntoDummy && remRanks.length >= 3) {
               if (remRanks.includes(13)) logL -= 1.4;
               else logL -= 0.45;
             }
@@ -1732,6 +1738,24 @@
                   if (remSpot.length === 2 || remSpot.length === 4) logL += 0.25;
                   else logL -= 0.18;
                 }
+              }
+            }
+          }
+          if (
+            pSuit === leadSuit
+            && isHidden(play.seat)
+            && pRank < curBestRank
+            && pRank >= 11
+            && pRank <= 13
+          ) {
+            // Dropping an honor (J/Q/K) under an already-higher card in the trick strongly implies
+            // singleton honor (or touching doubleton KQ/QJ/JT), not honor + lower non-touching spot cards.
+            const remDrop = heldAtTrick(play.seat, leadSuit).filter((r) => r !== pRank);
+            if (remDrop.some((r) => r < pRank - 1)) {
+              if (!remDrop.includes(pRank - 1)) {
+                logL -= 2.2;
+              } else if (remDrop.length >= 2) {
+                logL -= 1.2;
               }
             }
           }
