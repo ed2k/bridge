@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>MicroBridge Web — SAYC Bidding + DDS &amp; SuitC WASM</title>
+  <link rel="stylesheet" href="./css/styles.css" />
+</head>
+<body>
+  <header class="mb-header">
+    <div class="mb-brand">
+      <span class="mb-logo">♠</span>
+      <div>
+        <h1>MicroBridge Web</h1>
+        <p class="mb-sub">Authentic SAYC Bidding Table + DDS &amp; SuitC WebAssembly</p>
+      </div>
+    </div>
+
+    <div class="mb-engine-pills">
+      <span class="pill" id="pillSayc">SAYC Table: Loading...</span>
+      <span class="pill" id="pillDds">DDS WASM: Loading...</span>
+      <span class="pill" id="pillSuitc">SuitC WASM: Loading...</span>
+    </div>
+
+    <div class="mb-actions">
+      <button class="btn btn-primary" id="btnNewDeal">New Deal</button>
+      <button class="btn" id="btnReplayDeal">Replay</button>
+      <button class="btn" id="btnAutoToggle">Mode: Play South</button>
+      <button class="btn" id="btnExportPbn">Export PBN</button>
+    </div>
+  </header>
+
+  <div class="mb-toolbar">
+    <label>Board # <input type="number" id="inpBoard" min="1" max="999" value="1" /></label>
+    <label>Seed <input type="number" id="inpSeed" min="1" value="202612" /></label>
+    <label>Play Level
+      <select id="selPlayLevel">
+        <option value="0">0 (Fastest)</option>
+        <option value="1">1</option>
+        <option value="2">2</option>
+        <option value="3">3</option>
+        <option value="4" selected>4 (Balanced)</option>
+        <option value="5">5</option>
+        <option value="6">6</option>
+        <option value="7">7</option>
+        <option value="8">8 (Strong)</option>
+        <option value="9">9 (Tournament)</option>
+        <option value="10">10 (Max)</option>
+      </select>
+    </label>
+    <label>Bidding Style
+      <select id="selBidLevel">
+        <option value="1">1 (Conservative)</option>
+        <option value="2" selected>2 (Standard)</option>
+        <option value="3">3 (Active)</option>
+        <option value="4">4 (Aggressive)</option>
+      </select>
+    </label>
+    <label>Scoring
+      <select id="selScoring">
+        <option value="1" selected>IMPs</option>
+        <option value="0">Matchpoints</option>
+      </select>
+    </label>
+    <label class="chk"><input type="checkbox" id="chkShowAll" /> Show All 4 Hands</label>
+    <label class="chk"><input type="checkbox" id="chk4Color" /> 4-Color Suits</label>
+    <span class="mb-status" id="mbStatus">Initializing MicroBridge engines...</span>
+  </div>
+
+  <main class="mb-main">
+    <section class="mb-table-wrap">
+      <div class="mb-compass">
+        <div class="mb-corner" id="mbBoardInfo"></div>
+        <div class="mb-seat mb-north" id="seatNorth"></div>
+        <div class="mb-corner" id="mbScoreInfo"></div>
+
+        <div class="mb-seat mb-west" id="seatWest"></div>
+        <div class="mb-center" id="mbCenter"></div>
+        <div class="mb-seat mb-east" id="seatEast"></div>
+
+        <div class="mb-corner" id="mbActionBox">
+          <button class="btn" id="btnHint" disabled>Hint</button>
+          <button class="btn" id="btnUndo" disabled>Undo</button>
+          <button class="btn" id="btnStepAi" hidden>Step AI</button>
+        </div>
+        <div class="mb-seat mb-south" id="seatSouth"></div>
+        <div class="mb-corner" id="mbSouthStats"></div>
+      </div>
+    </section>
+
+    <aside class="mb-sidebar">
+      <div class="panel">
+        <h3>Auction</h3>
+        <div class="auc-grid" id="aucGrid"></div>
+        <div class="auc-alert-box" id="aucAlertBox" hidden></div>
+      </div>
+
+      <div class="panel">
+        <h3>AI Bidding Bounds</h3>
+        <div id="boundsBox" class="bounds-list"></div>
+      </div>
+
+      <div class="panel">
+        <h3>Tricks Played (<span id="trickCount">0</span>/13)</h3>
+        <div class="trk-scroll">
+          <table class="trk-table">
+            <thead><tr><th>#</th><th>Cards</th><th>Win</th></tr></thead>
+            <tbody id="trickBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="panel">
+        <h3>Engine Log</h3>
+        <div class="log-box" id="logBox"></div>
+      </div>
+    </aside>
+  </main>
+
+  <script type="module" src="./js/mb-app.js"></script>
+</body>
+</html>
