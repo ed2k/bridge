@@ -3487,6 +3487,37 @@ function userPlay(cardId, seat) {
 }
 
 function bindEvents() {
+  const topbarMenu = $("#topbar-menu");
+  const topbarMenuToggle = $("#topbar-menu-toggle");
+  const topbarMenuDropdown = $("#topbar-menu-dropdown");
+  const setTopbarMenuOpen = (open, { restoreFocus = false } = {}) => {
+    if (!topbarMenuToggle || !topbarMenuDropdown) return;
+    topbarMenuDropdown.hidden = !open;
+    topbarMenuToggle.setAttribute("aria-expanded", String(open));
+    if (!open && restoreFocus) topbarMenuToggle.focus();
+  };
+  topbarMenuToggle?.addEventListener("click", (event) => {
+    event.stopPropagation();
+    const isOpen = !topbarMenuDropdown?.hidden;
+    setTopbarMenuOpen(!isOpen);
+  });
+  topbarMenuDropdown?.addEventListener("click", (event) => {
+    if (event.target.closest(".topbar-menu-item")) {
+      setTopbarMenuOpen(false);
+    }
+  });
+  document.addEventListener("click", (event) => {
+    if (!topbarMenuDropdown || topbarMenuDropdown.hidden) return;
+    if (topbarMenu && !topbarMenu.contains(event.target)) {
+      setTopbarMenuOpen(false);
+    }
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && topbarMenuDropdown && !topbarMenuDropdown.hidden) {
+      setTopbarMenuOpen(false, { restoreFocus: true });
+    }
+  });
+
   $("#select-deal").addEventListener("click", () => openDealsDialog("new"));
   $("#technique-switch-deal").addEventListener("click", () => openDealsDialog("choose"));
   $("#technique-watch-bot").addEventListener("click", () => setSouthAutoPlay(!southAutoPlay));

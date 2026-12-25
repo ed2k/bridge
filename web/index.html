@@ -7,8 +7,8 @@
     <meta name="description" content="Play contract bridge against BEN-powered neural bots running privately in your browser with WebAssembly." />
     <title>Bridge Room — Play Against WASM Bots</title>
     <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg" />
-    <link rel="stylesheet" href="./styles.css?v=25" />
-    <script type="module" src="./app.js?v=27"></script>
+    <link rel="stylesheet" href="./styles.css?v=26" />
+    <script type="module" src="./app.js?v=28"></script>
   </head>
   <body>
     <div class="app-shell">
@@ -37,11 +37,30 @@
             <span class="status-dot" aria-hidden="true"></span>
             <span id="engine-label">Loading bot</span>
           </div>
-          <a class="button button-secondary" href="./pipeline.html">How it works</a>
           <button class="button button-secondary" id="open-rtc-room" type="button">Multiplayer</button>
-          <button class="button button-secondary" id="open-suitc-calc" type="button">SuitC</button>
-          <button class="button button-secondary" id="open-odds-calc" type="button">Level odds</button>
-          <button class="button button-primary" id="select-deal" type="button">Select deal</button>
+          <div class="topbar-menu" id="topbar-menu">
+            <button
+              class="button button-primary topbar-menu-toggle"
+              id="topbar-menu-toggle"
+              type="button"
+              aria-haspopup="menu"
+              aria-expanded="false"
+              aria-controls="topbar-menu-dropdown"
+              aria-label="Open menu"
+            >
+              <svg class="hamburger-icon" viewBox="0 0 18 14" width="16" height="12" aria-hidden="true" focusable="false">
+                <path d="M1 1.5h16M1 7h16M1 12.5h16" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+              </svg>
+              <span>Menu</span>
+            </button>
+            <div class="topbar-menu-dropdown" id="topbar-menu-dropdown" role="menu" aria-labelledby="topbar-menu-toggle" hidden>
+              <button class="topbar-menu-item is-primary" id="select-deal" type="button" role="menuitem">Select deal</button>
+              <div class="topbar-menu-divider" role="separator"></div>
+              <a class="topbar-menu-item" href="./pipeline.html" role="menuitem">How it works</a>
+              <button class="topbar-menu-item" id="open-suitc-calc" type="button" role="menuitem">SuitC</button>
+              <button class="topbar-menu-item" id="open-odds-calc" type="button" role="menuitem">Level odds</button>
+            </div>
+          </div>
         </div>
       </header>
 
