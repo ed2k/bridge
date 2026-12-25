@@ -28,6 +28,7 @@ function ensureCoreScripts() {
     coreScriptsPromise = (async () => {
       await importScriptWithRetry("./dds-core.js");
       await importScriptWithRetry("./belief-state-core.js");
+      await importScriptWithRetry("./mb-finesse-core.js");
       await importScriptWithRetry("./hybrid-worker-core.js");
     })().catch((error) => {
       coreScriptsPromise = null;
@@ -531,11 +532,99 @@ self.onmessage = async (event) => {
     }
     const cacheHitsBefore = ddsClient.cacheHits;
     const suitcCacheHitsBefore = suitcClient.cacheHits;
-    const result = await HybridWorkerCore.evaluateDecision(message.request, ddsClient, suitcClient);
+    const reqContext = message.request?.context || {};
+    const reqOptions = message.request?.options || {};
+    const isPlayPhase = message.request?.phase === "play" && reqContext.declarer != null && reqContext.contract;
+    const finesseCore = (isPlayPhase && typeof MicroBridgeFinesseCore !== "undefined") ? MicroBridgeFinesseCore : null;
+    const playLevel = reqOptions.playLevel != null ? Number(reqOptions.playLevel) : 4;
+    let specialFinesseRewrites = 0;
+    let noMajorFitPenalties = 0;
+    const twoWayFinesseKeys = new Set();
+
+    // Wrap DDS client during play: @CHK_SPECIAL_HAND anti-peeking rewrite + @SET_BOTH_FINESS_INFO key tracking
+    const effectiveDdsClient = finesseCore ? {
+      get available() { return ddsClient.available; },
+      get cacheHits() { return ddsClient.cacheHits; },
+      get error() { return ddsClient.error; },
+      beginEvaluation() { return ddsClient.beginEvaluation(); },
+      toPbn(hands) {
+        const bfKey = finesseCore.buildFinesseCacheKey(hands, reqContext.declarer, reqContext.contract?.denomination, {
+          leadSuit: reqContext.trick?.length ? Math.floor(reqContext.trick[0].card / 13) : null,
+        });
+        if (bfKey) twoWayFinesseKeys.add(bfKey);
+        const rewritten = finesseCore.neutralizeSpecialFinesseInWorld(hands, {
+          declarer: reqContext.declarer,
+          trick: reqContext.trick,
+          playLevel,
+        });
+        if (rewritten.applied) specialFinesseRewrites += 1;
+        return ddsClient.toPbn(rewritten.hands);
+      },
+      calcTable(pbn, timeoutMs) { return ddsClient.calcTable(pbn, timeoutMs); },
+      solvePlays(position, timeoutMs) { return ddsClient.solvePlays(position, timeoutMs); },
+    } : ddsClient;
+
+    // Temporarily wrap BeliefStateCore.beliefStateLogLikelihood to inject asmHgenp "no 8-card major fit" inference
+    const origLogL = (finesseCore && typeof BeliefStateCore !== "undefined")
+      ? BeliefStateCore.beliefStateLogLikelihood
+      : null;
+    if (origLogL) {
+      BeliefStateCore.beliefStateLogLikelihood = (fullWorld, constraints, seats, opts) => {
+        const base = origLogL(fullWorld, constraints, seats, opts);
+        const check = finesseCore.hasNoEightCardMajorFitViolation(fullWorld, {
+          declarer: reqContext.declarer,
+          contract: reqContext.contract,
+          seat: reqContext.seat,
+          auctionLog: reqContext.auctionLog,
+        });
+        if (check.violated) {
+          noMajorFitPenalties += 1;
+          return base + check.penalty;
+        }
+        return base;
+      };
+    }
+
+    let result;
+    try {
+      result = await HybridWorkerCore.evaluateDecision(message.request, effectiveDdsClient, suitcClient);
+    } finally {
+      if (origLogL) BeliefStateCore.beliefStateLogLikelihood = origLogL;
+    }
+
+    // Apply asmStrat.pas @A6_5 (defer broken finesse) & @A6_10 (hold last trump) strictly on DDS-tied declarer leads
+    let endgameTieBreaker = "";
+    if (finesseCore && Array.isArray(result?.candidates) && result.candidates.length >= 2) {
+      const tiePick = finesseCore.applyEndgameTieBreakers(result.candidates, {
+        seat: reqContext.seat,
+        declarer: reqContext.declarer,
+        contract: reqContext.contract,
+        trick: reqContext.trick,
+        currentHands: reqContext.visibleHands || [],
+        playedCards: reqContext.playedCards,
+        trickHistory: reqContext.trickHistory,
+      });
+      if (tiePick?.note && tiePick.card != null && tiePick.card !== result.selected) {
+        const idx = result.candidates.findIndex((c) => c.card === tiePick.card);
+        if (idx > 0) {
+          const picked = result.candidates[idx];
+          result.candidates = [picked, ...result.candidates.slice(0, idx), ...result.candidates.slice(idx + 1)];
+          result.selected = picked.card;
+          endgameTieBreaker = tiePick.note;
+        }
+      }
+    }
+
     result.stats.cacheHits = ddsClient.cacheHits - cacheHitsBefore;
     result.stats.ddsAvailable = ddsClient.available;
     result.stats.suitcAvailable = suitcClient.available;
     result.stats.suitcCacheHits = suitcClient.cacheHits - suitcCacheHitsBefore;
+    if (finesseCore) {
+      result.stats.specialFinesseRewrites = specialFinesseRewrites;
+      result.stats.noMajorFitPenalties = noMajorFitPenalties;
+      result.stats.twoWayFinesseKeys = [...twoWayFinesseKeys];
+      if (endgameTieBreaker) result.stats.endgameTieBreaker = endgameTieBreaker;
+    }
     self.postMessage({ type: "result", id: message.id, result });
   } catch (error) {
     self.postMessage({ type: "error", id: message.id, message: error?.message || String(error) });

@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#0b1719" />
+    <meta name="description" content="Interactive diagram showing how Bridge Room computes bids, opening leads, and card plays." />
+    <title>Bridge Room — How the Engine Thinks</title>
+    <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg" />
+    <link rel="stylesheet" href="./pipeline.css" />
+    <script type="module" src="./pipeline.js"></script>
+  </head>
+  <body>
+    <div class="pipe-shell">
+      <header class="pipe-topbar">
+        <a class="pipe-brand" href="./index.html" aria-label="Bridge Room home">
+          <div class="pipe-brand-mark" aria-hidden="true">
+            <span>B</span>
+            <small>♠</small>
+          </div>
+          <div class="pipe-brand-copy">
+            <strong>Bridge Room</strong>
+            <span>Engine pipeline guide</span>
+          </div>
+        </a>
+        <a class="pipe-nav-link" href="./index.html">Back to table</a>
+      </header>
+
+      <section class="pipe-intro">
+        <div>
+          <h1>How the engine thinks</h1>
+          <p>
+            Step through the exact decision pipeline used during Bidding, Opening Lead, and Card Play—including
+            the MicroBridge rules and single-dummy anti-peeking logic integrated into the live web engine.
+          </p>
+        </div>
+
+        <div class="stage-tabs" role="tablist" aria-label="Game stage">
+          <button class="stage-tab is-active" type="button" role="tab" aria-selected="true" data-stage="bid">01. Bidding</button>
+          <button class="stage-tab" type="button" role="tab" aria-selected="false" data-stage="lead">02. Opening Lead</button>
+          <button class="stage-tab" type="button" role="tab" aria-selected="false" data-stage="play">03. Card Play</button>
+        </div>
+      </section>
+
+      <section class="flow-section" aria-label="Algorithm flowchart">
+        <div class="flow-header">
+          <div class="flow-title-group">
+            <h2 id="flow-title">01. Bidding Pipeline</h2>
+            <div class="flow-meta" id="flow-meta"></div>
+          </div>
+          <div class="flow-controls">
+            <button class="ctrl-btn" id="btn-prev" type="button">Previous</button>
+            <button class="ctrl-btn" id="btn-play" type="button">Auto step</button>
+            <button class="ctrl-btn" id="btn-next" type="button">Next</button>
+          </div>
+        </div>
+
+        <div class="flow-scroll">
+          <svg id="flow-svg" class="flow-svg" viewBox="0 0 1040 310" role="img" aria-label="Decision pipeline diagram"></svg>
+        </div>
+
+        <div class="flow-legend" aria-label="Diagram legend">
+          <span class="legend-item"><span class="legend-swatch is-active" aria-hidden="true"></span>Selected step</span>
+          <span class="legend-item"><span class="legend-swatch is-ported" aria-hidden="true"></span>Includes ported MicroBridge logic</span>
+          <span class="legend-item"><span class="legend-swatch is-fallback" aria-hidden="true"></span>Fallback path</span>
+        </div>
+      </section>
+
+      <section class="step-detail" id="step-detail" aria-live="polite">
+        <div>
+          <div class="detail-kicker" id="detail-kicker"></div>
+          <h3 id="detail-title"></h3>
+          <p class="detail-summary" id="detail-summary"></p>
+          <p class="detail-note" id="detail-note" hidden></p>
+        </div>
+        <div class="detail-io" id="detail-io"></div>
+      </section>
+
+      <section class="sandbox-section" aria-label="Interactive walkthrough">
+        <div class="sandbox-head">
+          <div>
+            <h3 id="sandbox-title">Try the live rule engine</h3>
+            <p id="sandbox-subtitle"></p>
+          </div>
+          <div class="sandbox-controls" id="sandbox-controls"></div>
+        </div>
+        <div class="sandbox-body" id="sandbox-body"></div>
+      </section>
+    </div>
+  </body>
+</html>
