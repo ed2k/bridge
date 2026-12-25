@@ -42,6 +42,7 @@ import {
   getSpecializedDeal,
   materializeSpecializedDeal,
 } from "./specialized-deals.js";
+import { BridgeRtcRoom, normalizeRole } from "./webrtc-room.js";
 
 const $ = (selector) => document.querySelector(selector);
 const $$ = (selector) => [...document.querySelectorAll(selector)];
@@ -173,6 +174,396 @@ let southAutoPlay = false;
 let showAllHands = loadSavedShowAllHands();
 let showBotHints = loadSavedBotHints();
 let suggestionToken = 0;
+
+// WebRTC multiplayer state
+let rtcActiveTab = "host";
+let rtcSelectedJoinRole = "watch";
+let rtcHiddenSeats = new Set();
+let rtcHandCounts = [0, 0, 0, 0];
+let rtcRosterState = { roster: [], seatClaims: null, openTableForWatchers: true };
+let rtcStatusMessage = "Playing solo on this browser.";
+let rtcStatusKind = "idle"; // "idle" | "connected" | "error"
+
+const rtcRoom = new BridgeRtcRoom({
+  onStatus: (info) => {
+    if (info.status === "connected") {
+      rtcStatusKind = "connected";
+      rtcStatusMessage = info.text || `Connected to room ${info.code}.`;
+    } else if (info.status === "error") {
+      rtcStatusKind = "error";
+      rtcStatusMessage = info.text || "Connection error.";
+    } else if (info.status === "connecting") {
+      rtcStatusKind = "idle";
+      rtcStatusMessage = info.text || "Connecting…";
+    } else {
+      rtcStatusKind = "idle";
+      rtcStatusMessage = info.text || "Playing solo on this browser.";
+      if (!rtcRoom.isActive) {
+        rtcHiddenSeats.clear();
+      }
+    }
+    if (rtcRoom.isJoiner) {
+      rtcSelectedJoinRole = rtcRoom.role;
+    }
+    renderRtcUi();
+    render();
+  },
+  onRoster: (state) => {
+    rtcRosterState = state;
+    renderRtcUi();
+    render();
+  },
+  onState: ({ snapshot }) => {
+    applyRtcSnapshot(snapshot);
+  },
+  onGetSnapshot: (viewer) => buildRtcSnapshot(viewer),
+  onPeerAction: (actionMsg) => handleHostPeerAction(actionMsg),
+  onPeerSeatChange: (change) => handleHostPeerSeatChange(change),
+  onError: (err) => {
+    if (err?.message) {
+      rtcStatusKind = "error";
+      rtcStatusMessage = err.message;
+      renderRtcUi();
+    }
+  },
+});
+
+function localSeat() {
+  if (rtcRoom.isJoiner) return rtcRoom.mySeat;
+  return SOUTH;
+}
+
+function isLocalAutoPlay() {
+  return rtcRoom.isJoiner ? false : southAutoPlay;
+}
+
+function hostRemoteHumanControls(seat) {
+  if (!rtcRoom.isHost || seat === null || seat === undefined) return false;
+  if (game.phase !== "playing") return rtcRoom.isRemoteHumanSeat(seat);
+  if (seat === game.dummy) {
+    return rtcRoom.isRemoteHumanSeat(game.declarer);
+  }
+  return rtcRoom.isRemoteHumanSeat(seat);
+}
+
+function localControlsSeat(seat) {
+  const me = localSeat();
+  if (me === null || seat === null || seat === undefined) return false;
+  if (!rtcRoom.isActive) return game.userControls(seat);
+  if (game.phase !== "playing") return seat === me;
+
+  if (rtcRoom.isHost) {
+    if (hostRemoteHumanControls(seat)) return false;
+    if (seat === SOUTH) return true;
+    // If South (host) declares, play dummy (North) even if North is claimed by a peer
+    if (seat === game.dummy && game.declarer === SOUTH) return true;
+    // Keep solo convenience if North is a bot and North declared
+    if (game.userIsDeclarer && !rtcRoom.isRemoteHumanSeat(NORTH)) {
+      return seat === game.declarer || seat === game.dummy;
+    }
+    return false;
+  }
+
+  // Joiner (North, East, or West)
+  if (seat === game.dummy) return game.declarer === me;
+  return seat === me;
+}
+
+function isLocalBidTurn() {
+  const me = localSeat();
+  if (me === null || game.phase !== "bidding" || game.currentPlayer !== me) return false;
+  if (isLocalAutoPlay() || !booted || remotePausedError) return false;
+  if (rtcRoom.isJoiner && !rtcRoom.isConnected) return false;
+  return true;
+}
+
+function canLocalPlaySeat(seat) {
+  if (game.phase !== "playing" || game.trickClosed) return false;
+  if (!localControlsSeat(seat) || isLocalAutoPlay()) return false;
+  if (rtcRoom.isJoiner && !rtcRoom.isConnected) return false;
+  return true;
+}
+
+function buildRtcSnapshot({ role, seat, openTableForWatchers }) {
+  const hiddenSeats = [];
+  const hands = [];
+  const initialHands = [];
+  const handCounts = [];
+  const dummyExposed =
+    game.phase === "playing" &&
+    (game.trickHistory.length > 0 || game.trick.length > 0 || (seat !== null && game.declarer === seat));
+
+  for (let s = 0; s < 4; s += 1) {
+    let visible = false;
+    if (game.phase === "complete" || game.phase === "passed") {
+      visible = true;
+    } else if (role === "watch") {
+      visible = Boolean(openTableForWatchers) || (game.phase === "playing" && s === game.dummy && dummyExposed);
+    } else {
+      visible = s === seat || (game.phase === "playing" && s === game.dummy && dummyExposed);
+    }
+    handCounts.push((game.hands[s] || []).length);
+    if (visible) {
+      hands.push([...(game.hands[s] || [])]);
+      initialHands.push([...(game.initialHands?.[s] || [])]);
+    } else {
+      hiddenSeats.push(s);
+      hands.push([]);
+      initialHands.push([]);
+    }
+  }
+
+  return {
+    dealNumber: game.dealNumber,
+    dealer: game.dealer,
+    vulnerability: game.vulnerability,
+    phase: game.phase,
+    currentPlayer: game.currentPlayer,
+    highestBid: game.highestBid ? { ...game.highestBid } : null,
+    doubled: game.doubled,
+    passes: game.passes,
+    auctionLog: (game.auctionLog || []).map((entry) => ({ ...entry })),
+    contract: game.contract ? { ...game.contract } : null,
+    declarer: game.declarer,
+    dummy: game.dummy,
+    leader: game.leader,
+    trick: (game.trick || []).map((play) => ({ ...play })),
+    lastTrick: game.lastTrick
+      ? { winner: game.lastTrick.winner, cards: game.lastTrick.cards.map((play) => ({ ...play })) }
+      : null,
+    trickHistory: (game.trickHistory || []).map((entry) => ({
+      winner: entry.winner,
+      cards: entry.cards.map((play) => ({ ...play })),
+    })),
+    trickClosed: Boolean(game.trickClosed),
+    tricks: [...(game.tricks || [0, 0])],
+    result: game.result ? { ...game.result } : null,
+    preset: game.preset ? { ...game.preset } : null,
+    thinkingSeat,
+    playEvents: playEvents.slice(-24).map((entry) => ({ ...entry })),
+    hiddenSeats,
+    handCounts,
+    hands,
+    initialHands,
+  };
+}
+
+function applyRtcSnapshot(snapshot) {
+  if (!snapshot || typeof snapshot !== "object") return;
+  game.dealNumber = Number(snapshot.dealNumber) || 1;
+  game.dealer = Number(snapshot.dealer) || 0;
+  game.vulnerability = snapshot.vulnerability || "None";
+  game.phase = snapshot.phase || "bidding";
+  game.currentPlayer = snapshot.currentPlayer === null || snapshot.currentPlayer === undefined ? null : Number(snapshot.currentPlayer);
+  game.highestBid = snapshot.highestBid ? { ...snapshot.highestBid } : null;
+  game.doubled = Number(snapshot.doubled) || 0;
+  game.passes = Number(snapshot.passes) || 0;
+  game.auctionLog = Array.isArray(snapshot.auctionLog) ? snapshot.auctionLog.map((e) => ({ ...e })) : [];
+  game.contract = snapshot.contract ? { ...snapshot.contract } : null;
+  game.declarer = snapshot.declarer === null || snapshot.declarer === undefined ? null : Number(snapshot.declarer);
+  game.dummy = snapshot.dummy === null || snapshot.dummy === undefined ? null : Number(snapshot.dummy);
+  game.leader = snapshot.leader === null || snapshot.leader === undefined ? null : Number(snapshot.leader);
+  game.trick = Array.isArray(snapshot.trick) ? snapshot.trick.map((p) => ({ ...p })) : [];
+  game.lastTrick = snapshot.lastTrick
+    ? { winner: snapshot.lastTrick.winner, cards: (snapshot.lastTrick.cards || []).map((p) => ({ ...p })) }
+    : null;
+  game.trickHistory = Array.isArray(snapshot.trickHistory)
+    ? snapshot.trickHistory.map((t) => ({ winner: t.winner, cards: (t.cards || []).map((p) => ({ ...p })) }))
+    : [];
+  game.trickClosed = Boolean(snapshot.trickClosed);
+  game.tricks = Array.isArray(snapshot.tricks) ? [...snapshot.tricks] : [0, 0];
+  game.result = snapshot.result ? { ...snapshot.result } : null;
+  game.preset = snapshot.preset ? { ...snapshot.preset } : null;
+  game.hands = Array.isArray(snapshot.hands) ? snapshot.hands.map((h) => [...(h || [])]) : [[], [], [], []];
+  game.initialHands = Array.isArray(snapshot.initialHands) ? snapshot.initialHands.map((h) => [...(h || [])]) : [[], [], [], []];
+
+  rtcHiddenSeats = new Set(Array.isArray(snapshot.hiddenSeats) ? snapshot.hiddenSeats : []);
+  rtcHandCounts = Array.isArray(snapshot.handCounts)
+    ? snapshot.handCounts.map((n) => Number(n) || 0)
+    : game.hands.map((h) => h.length);
+  thinkingSeat = snapshot.thinkingSeat === null || snapshot.thinkingSeat === undefined ? null : Number(snapshot.thinkingSeat);
+  playEvents = Array.isArray(snapshot.playEvents) ? snapshot.playEvents.map((e) => ({ ...e })) : [];
+  clearHumanSuggestion();
+  booted = true;
+  render();
+  if (isLocalBidTurn() || (game.phase === "playing" && !game.trickClosed && canLocalPlaySeat(game.currentPlayer))) {
+    refreshHumanSuggestion();
+  }
+}
+
+function broadcastRtcIfHost() {
+  if (rtcRoom.isHost) {
+    rtcRoom.broadcastState();
+  }
+}
+
+function handleHostPeerAction({ peerId, peerSeat, type, payload }) {
+  if (!rtcRoom.isHost) return;
+  if (type === "action:bid") {
+    const action = payload?.action;
+    if (game.phase !== "bidding" || game.currentPlayer !== peerSeat) {
+      rtcRoom.notifyActionRejected(peerId, "It is not your turn to bid.");
+      return;
+    }
+    if (!isLegalBidAction(action, peerSeat)) {
+      rtcRoom.notifyActionRejected(peerId, "That bid is not legal.");
+      return;
+    }
+    if (!game.bid(action)) {
+      rtcRoom.notifyActionRejected(peerId, "Could not apply bid.");
+      return;
+    }
+    thinkingSeat = null;
+    if (game.phase === "passed") maybeNotifyRemoteBoardOver();
+    broadcastRtcIfHost();
+    render();
+    driveToken += 1;
+    drive(driveToken);
+    return;
+  }
+
+  if (type === "action:play") {
+    const cardId = Number(payload?.cardId);
+    const seat = Number(payload?.seat);
+    if (game.phase !== "playing" || game.trickClosed || seat !== game.currentPlayer) {
+      rtcRoom.notifyActionRejected(peerId, "It is not your turn to play.");
+      return;
+    }
+    const allowed = seat === peerSeat || (seat === game.dummy && game.declarer === peerSeat);
+    if (!allowed) {
+      rtcRoom.notifyActionRejected(peerId, "You do not control that hand.");
+      return;
+    }
+    if (!game.play(cardId, seat)) {
+      rtcRoom.notifyActionRejected(peerId, "That card is not a legal play.");
+      return;
+    }
+    addPlayEvent(seat, cardId);
+    addTrickEvent();
+    thinkingSeat = null;
+    if (game.phase === "complete") maybeNotifyRemoteBoardOver();
+    broadcastRtcIfHost();
+    render();
+    driveToken += 1;
+    drive(driveToken);
+  }
+}
+
+function handleHostPeerSeatChange() {
+  if (!rtcRoom.isHost) return;
+  driveToken += 1;
+  bot.cancel();
+  remoteBot.cancel();
+  thinkingSeat = null;
+  broadcastRtcIfHost();
+  render();
+  if (booted && (game.phase === "bidding" || game.phase === "playing")) {
+    drive(driveToken);
+  }
+}
+
+function setRtcTab(tab) {
+  rtcActiveTab = tab === "join" ? "join" : "host";
+  const hostBtn = $("#rtc-tab-host");
+  const joinBtn = $("#rtc-tab-join");
+  const hostPanel = $("#rtc-panel-host");
+  const joinPanel = $("#rtc-panel-join");
+  if (hostBtn && joinBtn) {
+    hostBtn.classList.toggle("is-active", rtcActiveTab === "host");
+    hostBtn.setAttribute("aria-selected", String(rtcActiveTab === "host"));
+    joinBtn.classList.toggle("is-active", rtcActiveTab === "join");
+    joinBtn.setAttribute("aria-selected", String(rtcActiveTab === "join"));
+  }
+  if (hostPanel) hostPanel.hidden = rtcActiveTab !== "host";
+  if (joinPanel) joinPanel.hidden = rtcActiveTab !== "join";
+}
+
+function renderRtcUi() {
+  const topBtn = $("#open-rtc-room");
+  if (topBtn) {
+    topBtn.classList.toggle("is-live", rtcRoom.isActive);
+    if (rtcRoom.isHost) {
+      topBtn.textContent = `Room ${rtcRoom.code}`;
+    } else if (rtcRoom.isJoiner) {
+      const roleLabel = rtcRoom.mySeat === null ? "Watch" : SEATS[rtcRoom.mySeat];
+      topBtn.textContent = `${rtcRoom.code} · ${roleLabel}`;
+    } else {
+      topBtn.textContent = "Multiplayer";
+    }
+  }
+
+  const hostIdleActions = $("#rtc-host-idle-actions");
+  const hostActiveBox = $("#rtc-host-active-box");
+  const hostCode = $("#rtc-host-code");
+  const hostNameInput = $("#rtc-host-name");
+  const openWatchersBox = $("#rtc-open-watchers");
+  if (hostIdleActions) hostIdleActions.hidden = rtcRoom.isHost;
+  if (hostActiveBox) hostActiveBox.hidden = !rtcRoom.isHost;
+  if (hostCode) hostCode.textContent = rtcRoom.isHost ? (rtcRoom.code || "------") : "------";
+  if (hostNameInput) hostNameInput.disabled = rtcRoom.isHost;
+  if (openWatchersBox) openWatchersBox.checked = rtcRoom.openTableForWatchers;
+
+  const joinStart = $("#rtc-join-start");
+  const joinLeave = $("#rtc-join-leave");
+  const joinCode = $("#rtc-join-code");
+  const joinName = $("#rtc-join-name");
+  if (joinStart) joinStart.hidden = rtcRoom.isJoiner;
+  if (joinLeave) joinLeave.hidden = !rtcRoom.isJoiner;
+  if (joinCode) joinCode.disabled = rtcRoom.isJoiner;
+  if (joinName) joinName.disabled = rtcRoom.isJoiner;
+
+  $$("[data-rtc-role]").forEach((btn) => {
+    const selected = btn.dataset.rtcRole === rtcSelectedJoinRole;
+    btn.classList.toggle("is-selected", selected);
+    btn.setAttribute("aria-pressed", String(selected));
+  });
+
+  const statusEl = $("#rtc-status");
+  if (statusEl) {
+    statusEl.textContent = rtcStatusMessage;
+    statusEl.classList.toggle("is-connected", rtcStatusKind === "connected");
+    statusEl.classList.toggle("is-error", rtcStatusKind === "error");
+  }
+
+  const rosterWrap = $("#rtc-roster-wrap");
+  const rosterGrid = $("#rtc-roster-grid");
+  const watcherCountEl = $("#rtc-watcher-count");
+  if (rosterWrap && rosterGrid) {
+    rosterWrap.hidden = !rtcRoom.isActive;
+    if (rtcRoom.isActive) {
+      const seats = [SOUTH, WEST, NORTH, EAST];
+      rosterGrid.innerHTML = "";
+      for (const s of seats) {
+        const holder = rtcRoom.getSeatHolder(s);
+        const row = document.createElement("div");
+        row.className = "rtc-seat-row";
+        if (holder) row.classList.add("is-human");
+        if (holder?.isSelf) row.classList.add("is-self");
+        const label = document.createElement("strong");
+        label.textContent = SEATS[s];
+        const value = document.createElement("span");
+        value.textContent = holder
+          ? `${holder.name}${holder.isSelf ? " (you)" : ""}`
+          : "Bot";
+        row.appendChild(label);
+        row.appendChild(value);
+        rosterGrid.appendChild(row);
+      }
+      if (watcherCountEl) {
+        const watchers = (rtcRosterState.roster || []).filter((p) => p.role === "watch");
+        watcherCountEl.textContent = watchers.length
+          ? `${watchers.length} watching: ${watchers.map((w) => w.name).join(", ")}`
+          : "0 watching";
+      }
+    }
+  }
+
+  // Disable host-only controls while joined to another player's board
+  const selectDealBtn = $("#select-deal");
+  const nextDealBtn = $("#next-deal");
+  if (selectDealBtn) selectDealBtn.disabled = rtcRoom.isJoiner;
+  if (nextDealBtn) nextDealBtn.disabled = rtcRoom.isJoiner;
+}
 let humanSuggestion = {
   key: null,
   status: "idle",
@@ -355,6 +746,9 @@ function miniHandHTML(count, estimation = null, { inTrickSet = new Set() } = {})
 }
 
 function isSeatVisible(seat) {
+  if (rtcRoom.isJoiner) {
+    return !rtcHiddenSeats.has(seat);
+  }
   if (seat === SOUTH) return true;
   if (showAllHands) return true;
   if (game.phase === "complete" || game.phase === "passed") return true;
@@ -374,7 +768,7 @@ function suitHandHTML(
   const initialCards = game.initialHands?.[seat] || game.hands[seat] || [];
   const remainingSet = new Set(game.hands[seat] || []);
   const inTrickSet = new Set((game.trick || []).filter((play) => play.seat === seat).map((play) => play.card));
-  const handKey = seat === NORTH ? "north" : "south";
+  const handKey = SEATS[seat].toLowerCase();
   const bySuit = [[], [], [], []];
   for (const cardId of initialCards) {
     bySuit[cardSuit(cardId)].push(cardId);
@@ -427,27 +821,51 @@ function renderSeat(seat, id) {
   element.setAttribute("aria-current", isActive ? "true" : "false");
 
   const isOpponent = seat === EAST || seat === WEST;
-  const remoteTag = isOpponent && remoteBot.mode === "remote" ? ` · ${remoteBot.capabilities?.engine || "Remote"}` : "";
+  const remoteTag = !rtcRoom.isActive && isOpponent && remoteBot.mode === "remote" ? ` · ${remoteBot.capabilities?.engine || "Remote"}` : "";
   const isNorthDeclaring = (game.phase === "playing" || game.phase === "complete") && game.declarer === NORTH;
   const avatarEl = element.querySelector(".seat-avatar");
-  if (avatarEl && (seat === NORTH || seat === SOUTH)) {
-    const isYouAvatar = isNorthDeclaring ? seat === NORTH : seat === SOUTH;
+  if (avatarEl) {
+    const me = localSeat();
+    const isYouAvatar = rtcRoom.isActive
+      ? (me !== null && seat === me)
+      : (seat === NORTH || seat === SOUTH) && (isNorthDeclaring ? seat === NORTH : seat === SOUTH);
     avatarEl.classList.toggle("is-you", isYouAvatar);
   }
-  let roleText = seat === SOUTH
-    ? (southAutoPlay ? "You · Auto" : "You")
-    : seat === NORTH
-      ? "Partner"
-      : `Opponent${remoteTag}`;
-  if (game.phase === "playing" || game.phase === "complete") {
-    if (seat === game.declarer) {
-      roleText = (seat === SOUTH || (seat === NORTH && game.userIsDeclarer))
-        ? (southAutoPlay ? "Declarer · Auto" : "Declarer · You")
-        : `Declarer${remoteTag}`;
-    } else if (seat === game.dummy) {
-      roleText = (seat === NORTH || seat === SOUTH) && game.userIsDeclarer
-        ? (southAutoPlay ? "Dummy · Auto" : "Dummy · your control")
-        : `Dummy${remoteTag}`;
+  const rtcHolder = rtcRoom.isActive ? rtcRoom.getSeatHolder(seat) : null;
+  let roleText = "";
+  if (rtcRoom.isActive) {
+    const me = localSeat();
+    const baseName = rtcHolder
+      ? (rtcHolder.isSelf ? "You" : rtcHolder.name)
+      : "Bot";
+    if (game.phase === "playing" || game.phase === "complete") {
+      if (seat === game.declarer) {
+        roleText = `Declarer · ${baseName}`;
+      } else if (seat === game.dummy) {
+        const controlledByYou = me !== null && game.declarer === me;
+        roleText = controlledByYou ? `Dummy · your control` : `Dummy · ${baseName}`;
+      } else {
+        roleText = baseName;
+      }
+    } else {
+      roleText = baseName;
+    }
+  } else {
+    roleText = seat === SOUTH
+      ? (southAutoPlay ? "You · Auto" : "You")
+      : seat === NORTH
+        ? "Partner"
+        : `Opponent${remoteTag}`;
+    if (game.phase === "playing" || game.phase === "complete") {
+      if (seat === game.declarer) {
+        roleText = (seat === SOUTH || (seat === NORTH && game.userIsDeclarer))
+          ? (southAutoPlay ? "Declarer · Auto" : "Declarer · You")
+          : `Declarer${remoteTag}`;
+      } else if (seat === game.dummy) {
+        roleText = (seat === NORTH || seat === SOUTH) && game.userIsDeclarer
+          ? (southAutoPlay ? "Dummy · Auto" : "Dummy · your control")
+          : `Dummy${remoteTag}`;
+      }
     }
   }
   role.textContent = roleText;
@@ -457,7 +875,9 @@ function renderSeat(seat, id) {
   const metaEl = $(`#${seatKey}-meta`);
   const handEl = $(`#${seatKey}-hand`);
   const initialCards = game.initialHands?.[seat] || game.hands[seat] || [];
-  const remainingCount = game.hands[seat].length;
+  const remainingCount = rtcRoom.isJoiner && rtcHiddenSeats.has(seat)
+    ? (rtcHandCounts[seat] ?? 0)
+    : game.hands[seat].length;
 
   let estimation = null;
   if (!visible) {
@@ -504,14 +924,12 @@ function renderSeat(seat, id) {
   }
 
   const interactive = game.phase === "playing"
-    ? game.userControls(seat)
-    : seat === SOUTH;
+    ? localControlsSeat(seat)
+    : seat === localSeat();
   const isTurn =
     interactive &&
-    game.phase === "playing" &&
-    !game.trickClosed &&
-    game.currentPlayer === seat &&
-    !southAutoPlay;
+    canLocalPlaySeat(seat) &&
+    game.currentPlayer === seat;
   const legalSet = isTurn ? new Set(game.legalCards(seat)) : new Set();
   const activePlaySuggestion =
     isTurn &&
@@ -579,16 +997,16 @@ function renderCenter() {
 
   if (game.phase === "bidding") {
     plaqueEyebrow.textContent = "Auction in progress";
-    plaqueMain.textContent = game.highestBid ? formatContract(game.highestBid, game.doubled) : "Opening lead";
-    plaqueSub.textContent = game.currentPlayer === SOUTH
-      ? southAutoPlay ? "South bids automatically" : "Your bid"
+    plaqueMain.textContent = game.highestBid ? formatContract(game.highestBid, game.doubled) : "Opening bid";
+    plaqueSub.textContent = game.currentPlayer === localSeat()
+      ? isLocalAutoPlay() ? `${SEATS[game.currentPlayer]} bids automatically` : "Your bid"
       : `${SEATS[game.currentPlayer]} to bid`;
   } else if (game.phase === "playing") {
     plaqueEyebrow.textContent = `${DENOMINATIONS[game.contract.denomination]} contract`;
     plaqueMain.textContent = formatContract(game.contract, game.doubled);
     plaqueSub.textContent = game.trickClosed
       ? `${SEATS[game.lastTrick.winner]} wins the trick`
-      : southAutoPlay && game.userControls(game.currentPlayer)
+      : isLocalAutoPlay() && localControlsSeat(game.currentPlayer)
         ? `${SEATS[game.currentPlayer]} plays automatically`
         : game.trick.length === 0
           ? `${SEATS[game.currentPlayer]} leads`
@@ -622,26 +1040,26 @@ function renderCenter() {
     banner.classList.add("is-thinking");
     banner.textContent = `${SEATS[thinkingSeat]} is evaluating…`;
   } else if (game.phase === "bidding") {
-    banner.textContent = game.currentPlayer === SOUTH
-      ? southAutoPlay ? "South bids automatically" : "Your bid"
+    banner.textContent = game.currentPlayer === localSeat()
+      ? isLocalAutoPlay() ? `${SEATS[game.currentPlayer]} bids automatically` : "Your bid"
       : `${SEATS[game.currentPlayer]} to bid`;
   } else if (game.phase === "playing" && game.trickClosed) {
     banner.textContent = `${SEATS[game.lastTrick.winner]} wins trick ${game.tricks[0] + game.tricks[1]}`;
   } else if (game.phase === "playing") {
-    if (game.userControls(game.currentPlayer)) {
+    if (localControlsSeat(game.currentPlayer)) {
       const activeSeat = game.currentPlayer;
       const isDummyTurn = activeSeat === game.dummy;
       const seatName = SEATS[activeSeat];
-      if (southAutoPlay) {
+      if (isLocalAutoPlay()) {
         banner.textContent = isDummyTurn
           ? `${seatName} dummy · auto-play`
           : `${seatName} plays automatically`;
       } else if (isDummyTurn) {
         banner.textContent = `${seatName} dummy · your move`;
-      } else if (activeSeat === NORTH) {
+      } else if (activeSeat !== localSeat()) {
         banner.textContent = game.trick.length === 0
-          ? "North (you) leads"
-          : `North (you) to play · ${DENOMINATIONS[cardSuit(game.trick[0].card)]} led`;
+          ? `${seatName} (you) leads`
+          : `${seatName} (you) to play · ${DENOMINATIONS[cardSuit(game.trick[0].card)]} led`;
       } else {
         banner.textContent = game.trick.length === 0
           ? "Your lead"
@@ -658,10 +1076,17 @@ function renderCenter() {
 }
 
 function renderHands() {
-  const southFull = game.initialHands?.[SOUTH] || game.hands[SOUTH] || [];
-  const metrics = bot.metrics(southFull);
-  $("#hcp-value").textContent = metrics.hcp;
-  $("#shape-value").textContent = handDescription(southFull);
+  const focusSeat = localSeat() ?? SOUTH;
+  const focusVisible = isSeatVisible(focusSeat);
+  const focusFull = focusVisible ? (game.initialHands?.[focusSeat] || game.hands[focusSeat] || []) : [];
+  if (focusFull.length) {
+    const metrics = bot.metrics(focusFull);
+    $("#hcp-value").textContent = metrics.hcp;
+    $("#shape-value").textContent = handDescription(focusFull);
+  } else {
+    $("#hcp-value").textContent = "—";
+    $("#shape-value").textContent = rtcRoom.isJoiner && rtcRoom.mySeat === null ? "Spectating" : "Hidden";
+  }
 
   renderSeat(SOUTH, "seat-south");
 
@@ -670,17 +1095,19 @@ function renderHands() {
     hint.textContent = "Your cards will appear when the deal is ready.";
   } else if (remotePausedError) {
     hint.textContent = `Paused on ${SEATS[remotePausedError.seat]}: remote Seat API failed. Check the Bot thinking log, then click Retry remote move or switch to Our bot (Local).`;
+  } else if (rtcRoom.isJoiner && rtcRoom.mySeat === null) {
+    hint.textContent = `Watching room ${rtcRoom.code} as spectator. Open Multiplayer to claim a seat.`;
   } else if (game.phase === "bidding") {
-    hint.textContent = game.currentPlayer === SOUTH
-      ? southAutoPlay ? "South is bidding automatically. Turn off auto-play to take over." : "Choose your bid in the contract panel."
-      : "Evaluate the hands while the bots complete the auction.";
+    hint.textContent = game.currentPlayer === localSeat()
+      ? isLocalAutoPlay() ? `${SEATS[game.currentPlayer]} is bidding automatically. Turn off auto-play to take over.` : "Choose your bid in the contract panel."
+      : `Waiting for ${SEATS[game.currentPlayer]} to bid.`;
   } else if (game.phase === "playing" && game.trickClosed) {
     hint.textContent = `${SEATS[game.lastTrick.winner]} won the trick.`;
-  } else if (game.phase === "playing" && game.userControls(game.currentPlayer)) {
+  } else if (game.phase === "playing" && localControlsSeat(game.currentPlayer)) {
     const activeSeat = game.currentPlayer;
     const seatName = SEATS[activeSeat];
     const isDummyTurn = activeSeat === game.dummy;
-    if (southAutoPlay) {
+    if (isLocalAutoPlay()) {
       hint.textContent = `${seatName}${isDummyTurn ? " dummy" : ""} is playing automatically. Turn off auto-play to take over.`;
       return;
     }
@@ -692,10 +1119,8 @@ function renderHands() {
         : `Follow ${DENOMINATIONS[leadSuit].toLowerCase()} — select a highlighted card in ${seatName}'s hand.`;
     } else if (isDummyTurn) {
       hint.textContent = `You are playing ${seatName}'s dummy hand. Select a highlighted card in ${seatName}'s hand.`;
-    } else if (activeSeat === NORTH) {
-      hint.textContent = "North declared — you are playing North's hand. Select a highlighted card in North's hand.";
     } else {
-      hint.textContent = "Select any highlighted card in South's hand to play.";
+      hint.textContent = `Select any highlighted card in ${seatName}'s hand to play.`;
     }
   } else if (game.phase === "playing") {
     hint.textContent = `${SEATS[game.currentPlayer]} is choosing a card.`;
@@ -710,11 +1135,15 @@ function renderAutoPlay() {
   const button = $("#auto-play-south");
   button.classList.toggle("is-active", southAutoPlay);
   button.setAttribute("aria-pressed", String(southAutoPlay));
-  button.disabled = false;
-  button.textContent = southAutoPlay ? "Stop auto-play" : "Auto play South";
-  button.title = southAutoPlay
-    ? "Return your side (including declarer and dummy when N/S declares) to manual control"
-    : "Let your local bot bid and play your side (both North and South when N/S declares) automatically";
+  button.disabled = rtcRoom.isJoiner;
+  button.textContent = rtcRoom.isJoiner
+    ? "Host controls bots"
+    : southAutoPlay ? "Stop auto-play" : "Auto play South";
+  button.title = rtcRoom.isJoiner
+    ? "Only the room host controls automated seats"
+    : southAutoPlay
+      ? "Return your side (including declarer and dummy when N/S declares) to manual control"
+      : "Let your local bot bid and play your side (both North and South when N/S declares) automatically";
 
   const hintBtn = $("#toggle-bot-hints");
   if (hintBtn) {
@@ -751,7 +1180,8 @@ function renderBiddingControls() {
   $("#bid-preview").textContent = preview;
   $("#place-bid-label").textContent = preview;
 
-  const isHumanBidTurn = bidding && game.currentPlayer === SOUTH && !southAutoPlay && booted && !remotePausedError;
+  const me = localSeat();
+  const isHumanBidTurn = isLocalBidTurn();
   const activeBidSuggestion =
     isHumanBidTurn &&
     showBotHints &&
@@ -773,7 +1203,7 @@ function renderBiddingControls() {
     button.classList.toggle("is-suggested", suggested);
     button.setAttribute("aria-pressed", String(selected));
     button.title = suggested ? sugBidTip : "";
-    button.disabled = !bidding || game.currentPlayer !== SOUTH || southAutoPlay;
+    button.disabled = !isHumanBidTurn;
   });
   $$(".suit-picker button").forEach((button) => {
     const denomVal = Number(button.dataset.denomination);
@@ -783,7 +1213,7 @@ function renderBiddingControls() {
     button.classList.toggle("is-suggested", suggested);
     button.setAttribute("aria-pressed", String(selected));
     button.title = suggested ? sugBidTip : "";
-    button.disabled = !bidding || game.currentPlayer !== SOUTH || southAutoPlay;
+    button.disabled = !isHumanBidTurn;
   });
 
   const placeBtn = $("#place-bid");
@@ -791,10 +1221,10 @@ function renderBiddingControls() {
   const doubleBtn = $("#double-bid");
   const redoubleBtn = $("#redouble-bid");
 
-  placeBtn.disabled = southAutoPlay || !game.canBid(selectedLevel, selectedDenomination);
-  passBtn.disabled = !(bidding && game.currentPlayer === SOUTH && !southAutoPlay);
-  doubleBtn.disabled = southAutoPlay || !game.canDouble();
-  redoubleBtn.disabled = southAutoPlay || !game.canRedouble();
+  placeBtn.disabled = !isHumanBidTurn || !game.canBidForSeat(selectedLevel, selectedDenomination, me);
+  passBtn.disabled = !isHumanBidTurn;
+  doubleBtn.disabled = !isHumanBidTurn || !game.canDoubleForSeat(me);
+  redoubleBtn.disabled = !isHumanBidTurn || !game.canRedoubleForSeat(me);
 
   const placeSuggested =
     sugAction?.type === "bid" &&
@@ -835,12 +1265,17 @@ function renderBiddingControls() {
   const note = $("#control-note");
   if (remotePausedError && game.phase === "bidding") {
     note.textContent = `Paused on ${SEATS[remotePausedError.seat]} because the remote Seat API failed. Inspect the Bot thinking log and click Retry remote move.`;
-  } else if (game.currentPlayer === SOUTH) {
-    note.textContent = southAutoPlay
-      ? "South is bidding automatically. Turn off auto-play to take over."
+  } else if (rtcRoom.isJoiner && me === null) {
+    note.textContent = "Watching this board. Open Multiplayer to claim West, North, or East.";
+  } else if (game.currentPlayer === me && me !== null) {
+    note.textContent = isLocalAutoPlay()
+      ? `${SEATS[me]} is bidding automatically. Turn off auto-play to take over.`
       : "Your turn. Choose a higher bid, pass, or use a legal double.";
   } else if (game.currentPlayer !== null) {
-    note.textContent = `${SEATS[game.currentPlayer]} is deciding. Bots bid automatically.`;
+    const holder = rtcRoom.isActive ? rtcRoom.getSeatHolder(game.currentPlayer) : null;
+    note.textContent = holder
+      ? `Waiting for ${holder.name} (${SEATS[game.currentPlayer]}) to bid.`
+      : `${SEATS[game.currentPlayer]} is deciding. Bots bid automatically.`;
   } else {
     note.textContent = "The auction has closed.";
   }
@@ -853,17 +1288,29 @@ function renderBiddingControls() {
     $("#trick-progress-bar").style.width = `${Math.min(100, (declarerTricks / required) * 100)}%`;
     $("#trump-value").textContent = game.trump === null ? "No Trump" : `${SUIT_SYMBOLS[game.trump]} ${DENOMINATIONS[game.trump]}`;
     $("#leader-value").textContent = SEATS[game.leader];
-    $("#play-control-note").textContent = southAutoPlay
-      ? game.userIsDeclarer
-        ? game.declarer === NORTH
-          ? "Auto-play is active for North (declarer) and South (dummy)."
-          : "Auto-play is active for South (declarer) and North (dummy)."
-        : "Auto-play is active for all four seats."
-      : game.userIsDeclarer
-        ? game.declarer === NORTH
-          ? "North declared. You play North and control South as dummy."
-          : "Your side declared. You control South and the North dummy."
-        : "The opponents declared. Play South; North and both opponents are automated.";
+    if (rtcRoom.isActive) {
+      if (me === null) {
+        $("#play-control-note").textContent = `Watching ${SEATS[game.declarer]} declare ${formatContract(game.contract, game.doubled)}.`;
+      } else if (game.declarer === me) {
+        $("#play-control-note").textContent = `You declared (${SEATS[me]}). Play your hand and dummy (${SEATS[game.dummy]}).`;
+      } else if (game.dummy === me) {
+        $("#play-control-note").textContent = `You are dummy (${SEATS[me]}). ${SEATS[game.declarer]} plays your cards.`;
+      } else {
+        $("#play-control-note").textContent = `Defending as ${SEATS[me]}. Play your card on turn.`;
+      }
+    } else {
+      $("#play-control-note").textContent = southAutoPlay
+        ? game.userIsDeclarer
+          ? game.declarer === NORTH
+            ? "Auto-play is active for North (declarer) and South (dummy)."
+            : "Auto-play is active for South (declarer) and North (dummy)."
+          : "Auto-play is active for all four seats."
+        : game.userIsDeclarer
+          ? game.declarer === NORTH
+            ? "North declared. You play North and control South as dummy."
+            : "Your side declared. You control South and the North dummy."
+          : "The opponents declared. Play South; North and both opponents are automated.";
+    }
   }
 }
 
@@ -2118,11 +2565,11 @@ async function runDealPostmortem() {
 }
 
 function humanTurnInfo() {
-  if (!booted || southAutoPlay || remotePausedError) return null;
-  if (game.phase === "bidding" && game.currentPlayer === SOUTH) {
-    return { phase: "bid", seat: SOUTH };
+  if (!booted || isLocalAutoPlay() || remotePausedError) return null;
+  if (isLocalBidTurn()) {
+    return { phase: "bid", seat: localSeat() };
   }
-  if (game.phase === "playing" && !game.trickClosed && game.userControls(game.currentPlayer)) {
+  if (game.phase === "playing" && !game.trickClosed && canLocalPlaySeat(game.currentPlayer)) {
     return { phase: "play", seat: game.currentPlayer };
   }
   return null;
@@ -2491,15 +2938,24 @@ function maybeNotifyRemoteBoardOver() {
 }
 
 async function drive(token) {
+  if (rtcRoom.isJoiner) return;
   while (token === driveToken) {
     if (game.phase === "bidding") {
+      if (rtcRoom.isHost && rtcRoom.isRemoteHumanSeat(game.currentPlayer)) {
+        thinkingSeat = null;
+        broadcastRtcIfHost();
+        render();
+        return;
+      }
       if (game.currentPlayer === SOUTH && !southAutoPlay) {
         thinkingSeat = null;
+        broadcastRtcIfHost();
         render();
         refreshHumanSuggestion();
         return;
       }
       thinkingSeat = game.currentPlayer;
+      broadcastRtcIfHost();
       render();
       await delay(620 + Math.random() * 260);
       if (token !== driveToken) return;
@@ -2578,6 +3034,7 @@ async function drive(token) {
       if (!game.bid(action)) game.bid({ type: "pass" });
       thinkingSeat = null;
       if (game.phase === "passed") maybeNotifyRemoteBoardOver();
+      broadcastRtcIfHost();
       render();
       continue;
     }
@@ -2585,22 +3042,33 @@ async function drive(token) {
     if (game.phase === "playing") {
       if (game.trickClosed) {
         thinkingSeat = null;
+        broadcastRtcIfHost();
         render();
         await delay(980);
         if (token !== driveToken) return;
         game.clearTrick();
+        broadcastRtcIfHost();
         render();
         continue;
       }
 
-      if (game.userControls(game.currentPlayer) && !southAutoPlay) {
+      if (rtcRoom.isHost && hostRemoteHumanControls(game.currentPlayer)) {
         thinkingSeat = null;
+        broadcastRtcIfHost();
+        render();
+        return;
+      }
+
+      if (localControlsSeat(game.currentPlayer) && !southAutoPlay) {
+        thinkingSeat = null;
+        broadcastRtcIfHost();
         render();
         refreshHumanSuggestion();
         return;
       }
 
       thinkingSeat = game.currentPlayer;
+      broadcastRtcIfHost();
       render();
       await delay(700 + Math.random() * 330);
       if (token !== driveToken) return;
@@ -2694,12 +3162,14 @@ async function drive(token) {
       addTrickEvent();
       thinkingSeat = null;
       if (game.phase === "complete") maybeNotifyRemoteBoardOver();
+      broadcastRtcIfHost();
       render();
       continue;
     }
 
     thinkingSeat = null;
     maybeNotifyRemoteBoardOver();
+    broadcastRtcIfHost();
     render();
     return;
   }
@@ -2860,6 +3330,7 @@ function startCustomDealFromDialog({ watchBot = false } = {}) {
   southAutoPlay = Boolean(watchBot);
   game.startCustomDeal({ hands, dealer, vulnerability });
   resetDealUiState();
+  broadcastRtcIfHost();
   render();
   drive(driveToken);
 }
@@ -2878,6 +3349,7 @@ function loadCurrentTableIntoCustomDeal() {
 }
 
 function newDeal({ watchBot = null, useDialogOptions = false } = {}) {
+  if (rtcRoom.isJoiner) return;
   let dealer = null;
   let vulnerability = null;
   if (useDialogOptions) {
@@ -2901,11 +3373,13 @@ function newDeal({ watchBot = null, useDialogOptions = false } = {}) {
   remoteBot.cancel();
   game.startDeal(game.dealNumber + 1, { dealer, vulnerability });
   resetDealUiState();
+  broadcastRtcIfHost();
   render();
   drive(driveToken);
 }
 
 function startSpecializedDeal(dealId, { watchBot = false } = {}) {
+  if (rtcRoom.isJoiner) return;
   const spec = getSpecializedDeal(dealId);
   if (!spec) {
     newDeal();
@@ -2917,6 +3391,7 @@ function startSpecializedDeal(dealId, { watchBot = false } = {}) {
   southAutoPlay = Boolean(watchBot);
   game.startPresetDeal(materializeSpecializedDeal(spec));
   resetDealUiState();
+  broadcastRtcIfHost();
   render();
   drive(driveToken);
 }
@@ -2970,19 +3445,43 @@ function setSouthAutoPlay(enabled) {
 }
 
 function userBid(action) {
+  if (rtcRoom.isJoiner) {
+    if (!isLocalBidTurn()) return;
+    if (!rtcRoom.sendBid(action)) {
+      rtcStatusKind = "error";
+      rtcStatusMessage = "Not connected to host yet.";
+      renderRtcUi();
+      return;
+    }
+    clearHumanSuggestion();
+    return;
+  }
   if (southAutoPlay || !game.bid(action)) return;
   clearHumanSuggestion();
   thinkingSeat = null;
+  broadcastRtcIfHost();
   render();
   drive(driveToken);
 }
 
 function userPlay(cardId, seat) {
-  if (southAutoPlay || !game.play(cardId, seat)) return;
+  if (rtcRoom.isJoiner) {
+    if (!canLocalPlaySeat(seat)) return;
+    if (!rtcRoom.sendPlay(cardId, seat)) {
+      rtcStatusKind = "error";
+      rtcStatusMessage = "Not connected to host yet.";
+      renderRtcUi();
+      return;
+    }
+    clearHumanSuggestion();
+    return;
+  }
+  if (southAutoPlay || !localControlsSeat(seat) || !game.play(cardId, seat)) return;
   clearHumanSuggestion();
   addPlayEvent(seat, cardId);
   addTrickEvent();
   thinkingSeat = null;
+  broadcastRtcIfHost();
   render();
   drive(driveToken);
 }
@@ -3139,14 +3638,104 @@ function bindEvents() {
   $("#double-bid").addEventListener("click", () => userBid({ type: "double" }));
   $("#redouble-bid").addEventListener("click", () => userBid({ type: "redouble" }));
 
+  const HAND_KEY_TO_SEAT = { north: NORTH, east: EAST, south: SOUTH, west: WEST };
   function cardClick(event) {
     const button = event.target.closest("button[data-card]");
     if (!button || button.disabled) return;
-    const seat = button.dataset.hand === "north" ? NORTH : SOUTH;
+    const seat = HAND_KEY_TO_SEAT[button.dataset.hand];
+    if (seat === undefined) return;
     userPlay(Number(button.dataset.card), seat);
   }
   $("#south-hand").addEventListener("click", cardClick);
   $("#north-hand").addEventListener("click", cardClick);
+  $("#east-hand").addEventListener("click", cardClick);
+  $("#west-hand").addEventListener("click", cardClick);
+
+  // WebRTC Multiplayer lobby bindings
+  $("#open-rtc-room")?.addEventListener("click", () => {
+    renderRtcUi();
+    setRtcTab(rtcRoom.isJoiner ? "join" : rtcRoom.isHost ? "host" : rtcActiveTab);
+    $("#rtc-dialog")?.showModal();
+  });
+  $$("[data-rtc-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => setRtcTab(btn.dataset.rtcTab));
+  });
+  $("#rtc-host-start")?.addEventListener("click", async () => {
+    const name = $("#rtc-host-name")?.value || "Host";
+    const openWatchers = Boolean($("#rtc-open-watchers")?.checked);
+    try {
+      await rtcRoom.hostRoom({ name, openTableForWatchers: openWatchers });
+      renderRtcUi();
+      render();
+    } catch {
+      renderRtcUi();
+    }
+  });
+  $("#rtc-open-watchers")?.addEventListener("change", (event) => {
+    rtcRoom.setOpenTableForWatchers(Boolean(event.target.checked));
+  });
+  $("#rtc-copy-code")?.addEventListener("click", async () => {
+    if (!rtcRoom.code) return;
+    try {
+      await navigator.clipboard.writeText(rtcRoom.code);
+      const btn = $("#rtc-copy-code");
+      if (btn) {
+        btn.textContent = "Copied";
+        setTimeout(() => {
+          btn.textContent = "Copy code";
+        }, 1600);
+      }
+    } catch {
+      rtcStatusMessage = `Share code: ${rtcRoom.code}`;
+      renderRtcUi();
+    }
+  });
+  $("#rtc-host-close")?.addEventListener("click", async () => {
+    await rtcRoom.leave();
+    renderRtcUi();
+    render();
+    if (booted && (game.phase === "bidding" || game.phase === "playing")) {
+      driveToken += 1;
+      drive(driveToken);
+    }
+  });
+  $$("[data-rtc-role]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const role = normalizeRole(btn.dataset.rtcRole);
+      rtcSelectedJoinRole = role;
+      if (rtcRoom.isJoiner) {
+        rtcRoom.requestRole(role);
+      }
+      renderRtcUi();
+    });
+  });
+  $("#rtc-join-code")?.addEventListener("input", (event) => {
+    event.target.value = event.target.value.toUpperCase().replace(/[^A-Z2-9]/g, "").slice(0, 6);
+  });
+  $("#rtc-join-start")?.addEventListener("click", async () => {
+    const name = $("#rtc-join-name")?.value || "Guest";
+    const code = $("#rtc-join-code")?.value || "";
+    try {
+      driveToken += 1;
+      bot.cancel();
+      remoteBot.cancel();
+      await rtcRoom.joinRoom({ code, name, preferredRole: rtcSelectedJoinRole });
+      renderRtcUi();
+    } catch {
+      renderRtcUi();
+      // Resume solo play if join failed before connecting
+      if (!rtcRoom.isActive && booted && (game.phase === "bidding" || game.phase === "playing")) {
+        drive(driveToken);
+      }
+    }
+  });
+  $("#rtc-join-leave")?.addEventListener("click", async () => {
+    await rtcRoom.leave();
+    rtcHiddenSeats.clear();
+    renderRtcUi();
+    game.dealNumber = 0;
+    newDeal();
+  });
 
   initOddsCalculator({
     bot,

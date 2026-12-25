@@ -1,4 +1,5 @@
 import express from "express";
+import crypto from "node:crypto";
 import dns from "node:dns/promises";
 import net from "node:net";
 import path from "node:path";
@@ -398,6 +399,386 @@ app.get("/api/remote-bot/:action", async (req, res) => {
       transport: "server-proxy",
     });
   }
+});
+
+// --- WebRTC Signaling & Room Presence (REST + SSE) ---
+const RTC_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+const RTC_CODE_RE = /^[A-Z2-9]{6}$/;
+const RTC_VALID_ROLES = new Set(["north", "east", "west", "watch"]);
+const RTC_VALID_SIGNAL_TYPES = new Set(["offer", "answer", "ice"]);
+const RTC_ROOM_TTL_MS = 2 * 60 * 60 * 1000;
+const RTC_HOST_DISCONNECT_GRACE_MS = 60 * 1000;
+const RTC_PEER_DISCONNECT_GRACE_MS = 15 * 1000;
+const RTC_MAX_ROOMS = 100;
+const RTC_MAX_PEERS_PER_ROOM = 8;
+const RTC_MAX_QUEUE = 64;
+const rtcRooms = new Map();
+
+function rtcRandomCode() {
+  const bytes = crypto.randomBytes(6);
+  let code = "";
+  for (let i = 0; i < 6; i += 1) {
+    code += RTC_CODE_ALPHABET[bytes[i] % RTC_CODE_ALPHABET.length];
+  }
+  return code;
+}
+
+function rtcRandomToken() {
+  return crypto.randomBytes(18).toString("base64url");
+}
+
+function rtcTokenMatches(expected, provided) {
+  if (typeof expected !== "string" || typeof provided !== "string") return false;
+  const a = Buffer.from(expected, "utf8");
+  const b = Buffer.from(provided, "utf8");
+  if (a.length !== b.length || a.length === 0) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+function rtcSanitizeName(value, fallback = "Player") {
+  if (typeof value !== "string") return fallback;
+  const cleaned = value.replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, 24);
+  return cleaned || fallback;
+}
+
+function rtcNormalizeCode(value) {
+  const code = String(value || "").trim().toUpperCase();
+  return RTC_CODE_RE.test(code) ? code : null;
+}
+
+function rtcWriteSse(res, event, payload) {
+  if (!res || res.writableEnded || res.destroyed) return false;
+  try {
+    res.write(`event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function rtcDeliver(peer, event, payload) {
+  if (!peer) return;
+  if (peer.res && rtcWriteSse(peer.res, event, payload)) {
+    return;
+  }
+  if (peer.queue.length >= RTC_MAX_QUEUE) {
+    peer.queue.shift();
+  }
+  peer.queue.push({ event, payload });
+}
+
+function rtcPublicPeer(peer) {
+  return {
+    id: peer.id,
+    name: peer.name,
+    role: peer.role,
+    isHost: Boolean(peer.isHost),
+  };
+}
+
+function rtcOccupiedSeats(room) {
+  const seats = { north: null, east: null, south: "Host", west: null };
+  for (const peer of room.peers.values()) {
+    if (peer.isHost) {
+      seats.south = peer.name;
+    } else if (peer.role === "north" || peer.role === "east" || peer.role === "west") {
+      if (!seats[peer.role]) seats[peer.role] = peer.name;
+    }
+  }
+  return seats;
+}
+
+function rtcCleanupExpiredRooms() {
+  const now = Date.now();
+  for (const [code, room] of rtcRooms.entries()) {
+    if (now - room.updatedAt > RTC_ROOM_TTL_MS) {
+      for (const peer of room.peers.values()) {
+        if (peer.heartbeat) clearInterval(peer.heartbeat);
+        if (peer.res && !peer.res.writableEnded) {
+          try {
+            peer.res.end();
+          } catch {
+            // ignore
+          }
+        }
+      }
+      rtcRooms.delete(code);
+    }
+  }
+}
+
+function rtcCloseRoom(code) {
+  const room = rtcRooms.get(code);
+  if (!room) return;
+  for (const peer of room.peers.values()) {
+    if (!peer.isHost) {
+      rtcDeliver(peer, "room:closed", { code });
+    }
+    if (peer.heartbeat) clearInterval(peer.heartbeat);
+    if (peer.res && !peer.res.writableEnded) {
+      try {
+        peer.res.end();
+      } catch {
+        // ignore
+      }
+    }
+  }
+  rtcRooms.delete(code);
+}
+
+function rtcRemovePeer(code, peerId) {
+  const room = rtcRooms.get(code);
+  if (!room) return;
+  const peer = room.peers.get(peerId);
+  if (!peer) return;
+  if (peer.heartbeat) clearInterval(peer.heartbeat);
+  if (peer.disconnectTimer) clearTimeout(peer.disconnectTimer);
+  room.peers.delete(peerId);
+  room.updatedAt = Date.now();
+  if (peer.isHost) {
+    rtcCloseRoom(code);
+    return;
+  }
+  const host = room.peers.get(room.hostId);
+  if (host) {
+    rtcDeliver(host, "peer:left", { peerId: peer.id, name: peer.name, role: peer.role });
+  }
+}
+
+const rtcSweepTimer = setInterval(rtcCleanupExpiredRooms, 10 * 60 * 1000);
+if (typeof rtcSweepTimer.unref === "function") rtcSweepTimer.unref();
+
+app.post("/api/rtc/rooms", (req, res) => {
+  rtcCleanupExpiredRooms();
+  if (rtcRooms.size >= RTC_MAX_ROOMS) {
+    return res.status(503).json({ error: "Room limit reached. Try again shortly." });
+  }
+  let code = rtcRandomCode();
+  for (let i = 0; i < 8 && rtcRooms.has(code); i += 1) {
+    code = rtcRandomCode();
+  }
+  if (rtcRooms.has(code)) {
+    return res.status(503).json({ error: "Could not allocate a unique room code." });
+  }
+
+  const hostId = `p_${crypto.randomBytes(6).toString("hex")}`;
+  const hostToken = rtcRandomToken();
+  const hostName = rtcSanitizeName(req.body?.name, "Host");
+  const now = Date.now();
+  const hostPeer = {
+    id: hostId,
+    token: hostToken,
+    name: hostName,
+    role: "south",
+    isHost: true,
+    res: null,
+    heartbeat: null,
+    queue: [],
+  };
+  const room = {
+    code,
+    hostId,
+    createdAt: now,
+    updatedAt: now,
+    peers: new Map([[hostId, hostPeer]]),
+  };
+  rtcRooms.set(code, room);
+  return res.status(201).json({
+    code,
+    peerId: hostId,
+    hostId,
+    token: hostToken,
+    name: hostName,
+    occupiedSeats: rtcOccupiedSeats(room),
+  });
+});
+
+app.get("/api/rtc/rooms/:code", (req, res) => {
+  const code = rtcNormalizeCode(req.params.code);
+  if (!code) return res.status(400).json({ error: "Invalid room code." });
+  const room = rtcRooms.get(code);
+  if (!room) return res.status(404).json({ exists: false, error: "Room not found." });
+  return res.json({
+    exists: true,
+    code: room.code,
+    peerCount: room.peers.size,
+    occupiedSeats: rtcOccupiedSeats(room),
+  });
+});
+
+app.post("/api/rtc/rooms/:code/join", (req, res) => {
+  const code = rtcNormalizeCode(req.params.code);
+  if (!code) return res.status(400).json({ error: "Enter a 6-character room code." });
+  const room = rtcRooms.get(code);
+  if (!room) return res.status(404).json({ error: "Room not found or has closed." });
+  if (room.peers.size >= RTC_MAX_PEERS_PER_ROOM) {
+    return res.status(409).json({ error: "This room is full." });
+  }
+
+  const requestedRole = String(req.body?.role || "watch").trim().toLowerCase();
+  const role = RTC_VALID_ROLES.has(requestedRole) ? requestedRole : "watch";
+  const name = rtcSanitizeName(req.body?.name, "Guest");
+  const peerId = `p_${crypto.randomBytes(6).toString("hex")}`;
+  const token = rtcRandomToken();
+  const peer = {
+    id: peerId,
+    token,
+    name,
+    role,
+    isHost: false,
+    res: null,
+    heartbeat: null,
+    queue: [],
+  };
+
+  room.peers.set(peerId, peer);
+  room.updatedAt = Date.now();
+  const host = room.peers.get(room.hostId);
+  if (host) {
+    rtcDeliver(host, "peer:joined", rtcPublicPeer(peer));
+  }
+
+  return res.status(201).json({
+    code: room.code,
+    peerId,
+    hostId: room.hostId,
+    token,
+    name,
+    role,
+    occupiedSeats: rtcOccupiedSeats(room),
+  });
+});
+
+app.get("/api/rtc/rooms/:code/events", (req, res) => {
+  const code = rtcNormalizeCode(req.params.code);
+  const peerId = String(req.query?.peerId || "").trim();
+  const token = String(req.query?.token || "").trim();
+  if (!code || !peerId || !token) {
+    return res.status(400).json({ error: "Missing signaling credentials." });
+  }
+  const room = rtcRooms.get(code);
+  if (!room) return res.status(404).json({ error: "Room not found." });
+  const peer = room.peers.get(peerId);
+  if (!peer || !rtcTokenMatches(peer.token, token)) {
+    return res.status(403).json({ error: "Invalid signaling token." });
+  }
+
+  res.setHeader("Content-Type", "text/event-stream");
+  res.setHeader("Cache-Control", "no-cache, no-transform");
+  res.setHeader("Connection", "keep-alive");
+  res.setHeader("X-Accel-Buffering", "no");
+  if (typeof res.flushHeaders === "function") res.flushHeaders();
+
+  if (peer.heartbeat) clearInterval(peer.heartbeat);
+  if (peer.disconnectTimer) {
+    clearTimeout(peer.disconnectTimer);
+    peer.disconnectTimer = null;
+  }
+  if (peer.res && peer.res !== res && !peer.res.writableEnded) {
+    try {
+      peer.res.end();
+    } catch {
+      // ignore
+    }
+  }
+  peer.res = res;
+  room.updatedAt = Date.now();
+
+  rtcWriteSse(res, "connected", {
+    code,
+    peerId: peer.id,
+    hostId: room.hostId,
+  });
+  while (peer.queue.length > 0) {
+    const item = peer.queue.shift();
+    rtcWriteSse(res, item.event, item.payload);
+  }
+
+  peer.heartbeat = setInterval(() => {
+    if (res.writableEnded || res.destroyed) return;
+    try {
+      res.write(": keepalive\n\n");
+    } catch {
+      // ignore
+    }
+  }, 20000);
+  if (typeof peer.heartbeat.unref === "function") peer.heartbeat.unref();
+
+  req.on("close", () => {
+    // Only schedule removal if this stream is still the active stream for the peer
+    if (peer.res === res) {
+      peer.res = null;
+      if (peer.heartbeat) {
+        clearInterval(peer.heartbeat);
+        peer.heartbeat = null;
+      }
+      const graceMs = peer.isHost ? RTC_HOST_DISCONNECT_GRACE_MS : RTC_PEER_DISCONNECT_GRACE_MS;
+      peer.disconnectTimer = setTimeout(() => {
+        if (!peer.res) {
+          rtcRemovePeer(code, peerId);
+        }
+      }, graceMs);
+      if (typeof peer.disconnectTimer.unref === "function") peer.disconnectTimer.unref();
+    }
+  });
+});
+
+app.post("/api/rtc/rooms/:code/signal", (req, res) => {
+  const code = rtcNormalizeCode(req.params.code);
+  if (!code) return res.status(400).json({ error: "Invalid room code." });
+  const room = rtcRooms.get(code);
+  if (!room) return res.status(404).json({ error: "Room not found." });
+
+  const fromId = String(req.body?.from || "").trim();
+  const toId = String(req.body?.to || "").trim();
+  const token = String(req.body?.token || "").trim();
+  const type = String(req.body?.type || "").trim().toLowerCase();
+  const data = req.body?.data;
+
+  if (!RTC_VALID_SIGNAL_TYPES.has(type)) {
+    return res.status(400).json({ error: "Invalid signal type." });
+  }
+  if (!data || typeof data !== "object") {
+    return res.status(400).json({ error: "Invalid signal payload." });
+  }
+  const fromPeer = room.peers.get(fromId);
+  const toPeer = room.peers.get(toId);
+  if (!fromPeer || !rtcTokenMatches(fromPeer.token, token)) {
+    return res.status(403).json({ error: "Invalid sender credentials." });
+  }
+  if (!toPeer) {
+    return res.status(404).json({ error: "Target peer not found." });
+  }
+  // Star topology: only host <-> peer signaling is allowed
+  if (!fromPeer.isHost && !toPeer.isHost) {
+    return res.status(403).json({ error: "Signals must route through the room host." });
+  }
+
+  room.updatedAt = Date.now();
+  rtcDeliver(toPeer, "rtc:signal", {
+    from: fromPeer.id,
+    to: toPeer.id,
+    type,
+    data,
+  });
+  return res.json({ ok: true });
+});
+
+app.post("/api/rtc/rooms/:code/leave", (req, res) => {
+  const code = rtcNormalizeCode(req.params.code);
+  if (!code) return res.status(400).json({ error: "Invalid room code." });
+  const room = rtcRooms.get(code);
+  if (!room) return res.json({ ok: true });
+
+  const peerId = String(req.body?.peerId || "").trim();
+  const token = String(req.body?.token || "").trim();
+  const peer = room.peers.get(peerId);
+  if (!peer) return res.json({ ok: true });
+  if (!rtcTokenMatches(peer.token, token)) {
+    return res.status(403).json({ error: "Invalid peer credentials." });
+  }
+  rtcRemovePeer(code, peerId);
+  return res.json({ ok: true });
 });
 
 app.use("/assets/ort", express.static(ortDistDir, { setHeaders: setAssetHeaders }));

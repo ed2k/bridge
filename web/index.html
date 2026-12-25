@@ -7,8 +7,8 @@
     <meta name="description" content="Play contract bridge against BEN-powered neural bots running privately in your browser with WebAssembly." />
     <title>Bridge Room — Play Against WASM Bots</title>
     <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg" />
-    <link rel="stylesheet" href="./styles.css?v=24" />
-    <script type="module" src="./app.js?v=26"></script>
+    <link rel="stylesheet" href="./styles.css?v=25" />
+    <script type="module" src="./app.js?v=27"></script>
   </head>
   <body>
     <div class="app-shell">
@@ -38,6 +38,7 @@
             <span id="engine-label">Loading bot</span>
           </div>
           <a class="button button-secondary" href="./pipeline.html">How it works</a>
+          <button class="button button-secondary" id="open-rtc-room" type="button">Multiplayer</button>
           <button class="button button-secondary" id="open-suitc-calc" type="button">SuitC</button>
           <button class="button button-secondary" id="open-odds-calc" type="button">Level odds</button>
           <button class="button button-primary" id="select-deal" type="button">Select deal</button>
@@ -1091,6 +1092,90 @@
           <button class="button button-primary" type="button" data-close-dialog="algorithm-config-dialog">Done</button>
         </div>
       </div>
+    </dialog>
+
+    <dialog class="modal rtc-modal" id="rtc-dialog" aria-labelledby="rtc-dialog-title">
+      <div class="modal-heading">
+        <div>
+          <span class="eyebrow">Peer-to-peer table · WebRTC</span>
+          <h2 id="rtc-dialog-title">Multiplayer board</h2>
+        </div>
+        <button class="icon-button" type="button" data-close-dialog="rtc-dialog" aria-label="Close multiplayer dialog">×</button>
+      </div>
+
+      <p class="rtc-intro">Host this table as South and share the room code, or join a friend's board to play West, North, East, or watch. Empty seats continue to be played by bots.</p>
+
+      <div class="rtc-tabs" role="tablist" aria-label="Multiplayer mode">
+        <button class="rtc-tab is-active" type="button" role="tab" id="rtc-tab-host" data-rtc-tab="host" aria-selected="true" aria-controls="rtc-panel-host">Host board</button>
+        <button class="rtc-tab" type="button" role="tab" id="rtc-tab-join" data-rtc-tab="join" aria-selected="false" aria-controls="rtc-panel-join">Join board</button>
+      </div>
+
+      <section class="rtc-panel" id="rtc-panel-host" role="tabpanel" aria-labelledby="rtc-tab-host">
+        <div class="rtc-field-grid">
+          <label class="rtc-field">
+            <span>Your name (South)</span>
+            <input id="rtc-host-name" type="text" maxlength="24" autocomplete="nickname" placeholder="Host" />
+          </label>
+        </div>
+
+        <label class="rtc-checkbox">
+          <input id="rtc-open-watchers" type="checkbox" checked />
+          <span>Allow spectators (Watch mode) to see all four hands</span>
+        </label>
+
+        <div class="rtc-actions" id="rtc-host-idle-actions">
+          <button class="button button-primary" id="rtc-host-start" type="button">Host board</button>
+        </div>
+
+        <div class="rtc-code-box" id="rtc-host-active-box" hidden>
+          <div>
+            <span class="rtc-code-label">Share room code</span>
+            <strong class="rtc-code-value" id="rtc-host-code">------</strong>
+          </div>
+          <div class="rtc-code-actions">
+            <button class="button button-secondary" id="rtc-copy-code" type="button">Copy code</button>
+            <button class="button button-quiet" id="rtc-host-close" type="button">Close room</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="rtc-panel" id="rtc-panel-join" role="tabpanel" aria-labelledby="rtc-tab-join" hidden>
+        <div class="rtc-field-grid is-two-col">
+          <label class="rtc-field">
+            <span>Your name</span>
+            <input id="rtc-join-name" type="text" maxlength="24" autocomplete="nickname" placeholder="Guest" />
+          </label>
+          <label class="rtc-field">
+            <span>Room code</span>
+            <input id="rtc-join-code" class="rtc-code-input" type="text" maxlength="6" autocomplete="off" spellcheck="false" placeholder="ABC234" />
+          </label>
+        </div>
+
+        <div class="rtc-role-section">
+          <span class="rtc-code-label" id="rtc-role-label">Choose your seat or watch</span>
+          <div class="rtc-role-grid" role="group" aria-labelledby="rtc-role-label">
+            <button class="rtc-role-btn" type="button" data-rtc-role="west" aria-pressed="false">West</button>
+            <button class="rtc-role-btn" type="button" data-rtc-role="north" aria-pressed="false">North</button>
+            <button class="rtc-role-btn" type="button" data-rtc-role="east" aria-pressed="false">East</button>
+            <button class="rtc-role-btn is-selected" type="button" data-rtc-role="watch" aria-pressed="true">Watch</button>
+          </div>
+        </div>
+
+        <div class="rtc-actions">
+          <button class="button button-primary" id="rtc-join-start" type="button">Join board</button>
+          <button class="button button-quiet" id="rtc-join-leave" type="button" hidden>Leave room</button>
+        </div>
+      </section>
+
+      <p class="rtc-status" id="rtc-status" aria-live="polite">Playing solo on this browser.</p>
+
+      <section class="rtc-roster-section" id="rtc-roster-wrap" aria-label="Table seats" hidden>
+        <div class="rtc-roster-head">
+          <span class="rtc-code-label">Table roster</span>
+          <span class="rtc-roster-meta" id="rtc-watcher-count"></span>
+        </div>
+        <div class="rtc-roster-grid" id="rtc-roster-grid"></div>
+      </section>
     </dialog>
   </body>
 </html>
