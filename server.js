@@ -18,6 +18,7 @@ app.use(express.json({ limit: "64kb" }));
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = "0.0.0.0";
 const noserverDir = path.join(__dirname, "noserver");
+const microbridgeDir = path.join(__dirname, "microbridge");
 const webDir = path.join(__dirname, "web");
 const ortDistDir = path.join(__dirname, "node_modules", "onnxruntime-web", "dist");
 
@@ -212,7 +213,7 @@ function setAssetHeaders(res, filePath) {
     if (!filePath.includes("node_modules") && !filePath.includes("/assets/")) {
       res.setHeader("Cache-Control", "no-store");
     }
-  } else if (filePath.endsWith(".onnx")) {
+  } else if (filePath.endsWith(".onnx") || filePath.endsWith(".bin")) {
     res.setHeader("Content-Type", "application/octet-stream");
   } else if (filePath.endsWith(".html") || filePath.endsWith(".css")) {
     res.setHeader("Cache-Control", "no-store");
@@ -401,6 +402,10 @@ app.get("/api/remote-bot/:action", async (req, res) => {
 
 app.use("/assets/ort", express.static(ortDistDir, { setHeaders: setAssetHeaders }));
 app.use("/noserver", express.static(noserverDir, { setHeaders: setAssetHeaders }));
+app.use("/microbridge", express.static(microbridgeDir, { setHeaders: setAssetHeaders }));
+app.get("/micro-bridge", (_req, res) => {
+  res.redirect(302, "/microbridge/");
+});
 app.use(express.static(webDir, { setHeaders: setAssetHeaders }));
 
 app.get("/", (_req, res) => {

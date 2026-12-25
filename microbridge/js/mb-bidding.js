@@ -44,6 +44,7 @@ export class MicroBridgeBidder {
     this.tableOffset = 0;
     this.inTable = Boolean(this.bidtbl && this.bidtbl.length >= PAGE_SIZE);
     this.nopBids = 0;
+    this.oppEntered = false;
     // Inferred bidding bounds per seat (0=N, 1=E, 2=S, 3=W)
     this.bounds = [0, 1, 2, 3].map(() => ({
       hcpMin: 0,
@@ -375,6 +376,21 @@ export class MicroBridgeBidder {
       return;
     }
 
+    const isDefendingSide = this.activeSide !== null && (seat % 2) !== this.activeSide;
+    if (isDefendingSide && call.type !== "pass") {
+      this.oppEntered = true;
+    }
+
+    // Compiled BIDTBL00..48.SAY skips silent defenders' passes once nopBids >= 4
+    // (after opener's rebid, the tree jumps straight to responder's node).
+    if (this.inTable && this.bidtbl && isDefendingSide && !this.oppEntered && this.nopBids >= 4) {
+      if (call.type !== "pass") {
+        this.inTable = false;
+      }
+      this.nopBids += 1;
+      return;
+    }
+
     if (this.inTable && this.bidtbl) {
       const targetRec = rule || this.findMatchingRuleForCall(call, this.tablePage, this.tableOffset);
       if (targetRec) {
@@ -416,8 +432,15 @@ export class MicroBridgeBidder {
     const handEval = evaluateMicroBridgeHand(hand);
     const ctx = this.buildMatchContext(seat, handEval, auctionLog, dealer, vulnerability, teamMode);
 
+    const isSilentDefenderAtLateNode = (
+      this.activeSide !== null
+      && (seat % 2) !== this.activeSide
+      && !this.oppEntered
+      && this.nopBids >= 4
+    );
+
     // Stage 1: Lookup compiled MicroBridge BIDTBL00..48.SAY binary rule tree
-    if (this.inTable && this.bidtbl) {
+    if (this.inTable && this.bidtbl && !isSilentDefenderAtLateNode) {
       const block = this.readBlock(this.tablePage, this.tableOffset);
       let best = null;
       let bestMat = 999;
@@ -471,10 +494,19 @@ export class MicroBridgeBidder {
     const combHcp = handEval.hcp + pHcp + aggr;
     const combTp = handEval.tp + pTp + aggr;
 
-    // Find best fit suit (8+ cards combined with partner's known minimum)
+    // Track suits bid by opponents so off-book fallback never raises their suit
+    const oppSuits = new Set();
+    for (const c of auctionLog || []) {
+      if (c?.type === "bid" && c.denomination < 4 && c.seat != null && (c.seat % 2) !== (seat % 2)) {
+        oppSuits.add(c.denomination);
+      }
+    }
+
+    // Find best fit suit (8+ cards combined with partner's known minimum), excluding opponents' suits
     let bestFit = -1;
     let bestFitLen = 0;
     for (let s = 3; s >= 0; s -= 1) {
+      if (oppSuits.has(s)) continue;
       const tot = handEval.len[s] + pb.suitMin[s];
       if (tot >= 8 && tot > bestFitLen) {
         bestFitLen = tot;

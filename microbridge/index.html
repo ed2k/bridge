@@ -62,6 +62,19 @@
         <option value="0">Matchpoints</option>
       </select>
     </label>
+    <label>AK Lead
+      <select id="selLeadAK">
+        <option value="0" selected>K from AK</option>
+        <option value="1">A from AK</option>
+      </select>
+    </label>
+    <label>Len Lead
+      <select id="selLenLead">
+        <option value="0" selected>4th Best</option>
+        <option value="1">3rd / Low</option>
+      </select>
+    </label>
+    <label class="chk"><input type="checkbox" id="chkUdca" /> UDCA</label>
     <label class="chk"><input type="checkbox" id="chkShowAll" /> Show All 4 Hands</label>
     <label class="chk"><input type="checkbox" id="chk4Color" /> 4-Color Suits</label>
     <span class="mb-status" id="mbStatus">Initializing MicroBridge engines...</span>
@@ -81,6 +94,7 @@
         <div class="mb-corner" id="mbActionBox">
           <button class="btn" id="btnHint" disabled>Hint</button>
           <button class="btn" id="btnUndo" disabled>Undo</button>
+          <button class="btn btn-primary" id="btnClaim" hidden>Claim</button>
           <button class="btn" id="btnStepAi" hidden>Step AI</button>
         </div>
         <div class="mb-seat mb-south" id="seatSouth"></div>

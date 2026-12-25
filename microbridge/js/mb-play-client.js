@@ -4,6 +4,7 @@
  */
 
 import { cardRank, cardSuit, legalCards } from "./mb-core.js";
+import { DEFAULT_CONVENTIONS, rankCandidatesMicroBridge } from "./mb-strategy.js";
 
 // Map MicroBridge Play Level (0..10) to search parameters
 export function optionsForPlayLevel(playLevel = 4, { useSuitC = true } = {}) {
@@ -16,6 +17,7 @@ export function optionsForPlayLevel(playLevel = 4, { useSuitC = true } = {}) {
     suitc: Boolean(useSuitC && lvl >= 1),
     pimc: true,
     search: true,
+    playLevel: lvl,
     samples: samplesTable[lvl],
     candidateCount: 13,
     timeBudgetMs: budgetTable[lvl],
@@ -185,7 +187,7 @@ export class MicroBridgePlayClient {
     return this.readyPromise;
   }
 
-  async chooseCard(state, { playLevel = 4, useSuitC = true } = {}) {
+  async chooseCard(state, { playLevel = 4, useSuitC = true, conventions = DEFAULT_CONVENTIONS } = {}) {
     const { seat, currentHands, trick, contract } = state;
     const legal = legalCards(currentHands[seat], trick);
     if (!legal.length) throw new Error("No legal cards available.");
@@ -193,6 +195,8 @@ export class MicroBridgePlayClient {
       return {
         card: legal[0],
         source: "forced",
+        strategyNote: "",
+        signals: {},
         stats: { forced: true },
         candidates: [{ card: legal[0], score: 1 }],
       };
@@ -224,14 +228,25 @@ export class MicroBridgePlayClient {
       });
     });
 
-    const chosen = legal.includes(result.selected) ? result.selected : legal[0];
+    const rawCandidates = result.candidates || result.ranked || [];
+    const strat = rankCandidatesMicroBridge(rawCandidates, state, {
+      ...DEFAULT_CONVENTIONS,
+      ...conventions,
+      teamMode: state.teamMode ?? conventions?.teamMode ?? 1,
+    });
+    const chosen = legal.includes(strat.selected)
+      ? strat.selected
+      : (legal.includes(result.selected) ? result.selected : legal[0]);
+    const baseSource = result.stats?.ddsAvailable
+      ? (result.stats?.suitcAvailable ? "DDS+SuitC+PIMC" : "DDS+PIMC")
+      : "PIMC";
     return {
       card: chosen,
-      source: result.stats?.ddsAvailable
-        ? (result.stats?.suitcAvailable ? "DDS+SuitC+PIMC" : "DDS+PIMC")
-        : "PIMC",
+      source: strat.strategyNote ? `${baseSource} (${strat.strategyNote})` : baseSource,
+      strategyNote: strat.strategyNote,
+      signals: strat.signals,
       stats: result.stats || {},
-      candidates: result.candidates || result.ranked || [],
+      candidates: strat.candidates.length ? strat.candidates : rawCandidates,
     };
   }
 }

@@ -16,6 +16,8 @@ import {
 import { evaluateMicroBridgeHand } from "./mb-hand-eval.js";
 import { MicroBridgeBidder } from "./mb-bidding.js";
 import { MicroBridgePlayClient } from "./mb-play-client.js";
+import { evaluateClaimOrConcede } from "./mb-claim.js";
+import { DEFAULT_CONVENTIONS } from "./mb-strategy.js";
 import { renderCardSvg, renderCardBackSvg } from "./card-svg.js";
 
 const bidder = new MicroBridgeBidder();
@@ -27,6 +29,8 @@ const state = {
   playLevel: 4,
   bidLevel: 2,
   teamMode: 1,
+  conventions: { ...DEFAULT_CONVENTIONS },
+  claimState: null,
   showAll: false,
   autoPlayAll: false, // false = Human South (+ North dummy), true = 4-AI Autoplay
   saycReady: false,
@@ -150,6 +154,7 @@ function startDeal({ board = state.board, seed = state.seed } = {}) {
   state.hintCall = null;
   state.hintCard = null;
   state.lastAlert = "";
+  state.claimState = null;
   state.aiBusy = false;
   state.phase = "bidding";
 
@@ -226,9 +231,48 @@ function applyPlayCard(cardId, { source = "Human" } = {}) {
     state.currentSeat = (seat + 1) % 4;
     setStatus(`${SEAT_NAMES[state.currentSeat]} to play...`);
   }
+  updateClaimAvailability();
   renderAll();
   scheduleAiIfNeeded();
   return true;
+}
+
+function updateClaimAvailability() {
+  if (state.phase !== "playing" || !state.contract || state.declarer == null || state.trick.length !== 0) {
+    state.claimState = null;
+    return;
+  }
+  const result = evaluateClaimOrConcede({
+    currentHands: state.currentHands,
+    declarer: state.declarer,
+    contract: state.contract,
+    leader: state.currentSeat,
+    trickLength: state.trick.length,
+  });
+  state.claimState = result.flag !== 0 ? result : null;
+}
+
+function applyClaimOrConcede() {
+  if (state.phase !== "playing" || !state.claimState || !state.contract || state.declarer == null) return;
+  cancelAiTimer();
+  const { type, remainingTricks, reason } = state.claimState;
+  const declIsNs = state.declarer % 2 === 0;
+  if (type === "claim") {
+    if (declIsNs) state.nsTricks += remainingTricks; else state.ewTricks += remainingTricks;
+  } else if (type === "concede") {
+    if (declIsNs) state.ewTricks += remainingTricks; else state.nsTricks += remainingTricks;
+  }
+  state.phase = "finished";
+  state.currentSeat = null;
+  state.claimState = null;
+  const declTricks = declIsNs ? state.nsTricks : state.ewTricks;
+  const vul = isSideVulnerable(state.vulnerability, state.declarer);
+  const rawScore = scoreContract(state.contract, declTricks, vul);
+  const nsScore = declIsNs ? rawScore : -rawScore;
+  const label = type === "claim" ? "Claimed" : "Conceded";
+  addLog(`${label} remaining ${remainingTricks} trick(s) (asmClaim): ${reason}`);
+  setStatus(`${label} ${formatContract(state.contract, state.declarer)}: ${declTricks} tricks (NS ${nsScore >= 0 ? "+" : ""}${nsScore}).`);
+  renderAll();
 }
 
 function undoLastAction() {
@@ -278,6 +322,7 @@ function undoLastAction() {
     }
     state.autoPlayAll = savedAuto;
     state.hintCard = null;
+    updateClaimAvailability();
     renderAll();
   }
 }
@@ -319,7 +364,10 @@ async function runAiTurn() {
     state.aiBusy = true;
     setStatus(`${SEAT_NAMES[state.currentSeat]} thinking (DDS+SuitC+PIMC)...`);
     try {
-      const res = await playClient.chooseCard(state, { playLevel: state.playLevel });
+      const res = await playClient.chooseCard(state, {
+        playLevel: state.playLevel,
+        conventions: { ...state.conventions, teamMode: state.teamMode },
+      });
       state.aiBusy = false;
       applyPlayCard(res.card, { source: res.source });
     } catch (err) {
@@ -349,7 +397,10 @@ async function handleHint() {
   }
   if (state.phase === "playing" && state.currentSeat != null) {
     setStatus("Computing single-dummy hint (DDS+SuitC+PIMC)...");
-    const res = await playClient.chooseCard(state, { playLevel: Math.max(4, state.playLevel) });
+    const res = await playClient.chooseCard(state, {
+      playLevel: Math.max(4, state.playLevel),
+      conventions: { ...state.conventions, teamMode: state.teamMode },
+    });
     state.hintCard = res.card;
     setStatus(`Hint: play ${formatCardSymbol(res.card)} (${res.source})`);
     renderHands();
@@ -443,8 +494,18 @@ function renderCorners() {
 
   const hintBtn = document.getElementById("btnHint");
   const undoBtn = document.getElementById("btnUndo");
+  const claimBtn = document.getElementById("btnClaim");
   hintBtn.disabled = !(state.currentSeat != null && isHumanSeat(state.currentSeat));
   undoBtn.disabled = !(state.auctionLog.length > 0 && state.phase === "bidding") && !(state.trickHistory.length || state.trick.length);
+  if (claimBtn) {
+    const canOffer = state.phase === "playing" && Boolean(state.claimState);
+    claimBtn.hidden = !canOffer;
+    if (canOffer) {
+      const { type, remainingTricks, reason } = state.claimState;
+      claimBtn.textContent = type === "claim" ? `Claim ${remainingTricks}` : `Concede ${remainingTricks}`;
+      claimBtn.title = reason;
+    }
+  }
   document.getElementById("btnStepAi").hidden = !state.autoPlayAll;
 }
 
@@ -611,11 +672,27 @@ async function bootstrap() {
   });
   document.getElementById("selPlayLevel").addEventListener("change", (e) => { state.playLevel = Number(e.target.value); });
   document.getElementById("selBidLevel").addEventListener("change", (e) => { state.bidLevel = Number(e.target.value); });
-  document.getElementById("selScoring").addEventListener("change", (e) => { state.teamMode = Number(e.target.value); });
+  document.getElementById("selScoring").addEventListener("change", (e) => {
+    state.teamMode = Number(e.target.value);
+    state.conventions.teamMode = state.teamMode;
+  });
+  document.getElementById("selLeadAK")?.addEventListener("change", (e) => {
+    state.conventions.leadAK = Number(e.target.value);
+  });
+  document.getElementById("selLenLead")?.addEventListener("change", (e) => {
+    const v = Number(e.target.value);
+    state.conventions.lenLeadNT = v;
+    state.conventions.lenLeadTrump = v;
+  });
+  document.getElementById("chkUdca")?.addEventListener("change", (e) => {
+    state.conventions.udcaAttitude = e.target.checked;
+    state.conventions.udcaCount = e.target.checked;
+  });
   document.getElementById("chkShowAll").addEventListener("change", (e) => { state.showAll = e.target.checked; renderHands(); });
   document.getElementById("chk4Color").addEventListener("change", (e) => { document.body.classList.toggle("suits-4color", e.target.checked); });
   document.getElementById("btnHint").addEventListener("click", handleHint);
   document.getElementById("btnUndo").addEventListener("click", undoLastAction);
+  document.getElementById("btnClaim")?.addEventListener("click", applyClaimOrConcede);
   document.getElementById("btnStepAi").addEventListener("click", () => runAiTurn());
 
   // Load binary SAYC bidding tables + alert dictionary
